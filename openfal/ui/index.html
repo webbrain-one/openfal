@@ -891,6 +891,12 @@
         </a>
       </div>
 
+      <div class="header-controls">
+        <input id="apiKeyInput" type="password" placeholder="API key (LAN)" autocomplete="off" spellcheck="false"
+               oninput="openfalSetApiKey(this.value)"
+               style="width:150px;padding:6px 10px;font-size:12px;border-radius:8px;border:1px solid var(--border);background:var(--bg-1);color:var(--text-0);" />
+      </div>
+
       <button type="button" id="themeToggleBtn" class="btn-secondary" onclick="toggleTheme()" aria-label="Switch to dark theme" title="Switch to dark theme" style="padding:7px 9px;display:inline-flex;align-items:center;justify-content:center;"></button>
     </div>
   </header>
@@ -1450,6 +1456,44 @@
   </div>
 
   <script>
+    // =========================================================================
+    // API key for LAN-authenticated servers (persisted in this browser)
+    // =========================================================================
+    (function () {
+      const KEY_STORAGE = "openfal.apiKey";
+      const nativeFetch = window.fetch.bind(window);
+      window.fetch = function (input, init) {
+        init = init || {};
+        const url = typeof input === "string" ? input : (input && input.url) || "";
+        const sameOrigin = !url || url.startsWith("/") || url.startsWith(window.location.origin);
+        if (sameOrigin) {
+          const key = localStorage.getItem(KEY_STORAGE) || "";
+          if (key) {
+            init.headers = init.headers || {};
+            const existing = init.headers["Authorization"] || init.headers["authorization"];
+            if (!existing) init.headers["Authorization"] = "Key " + key;
+          }
+        }
+        return nativeFetch(input, init);
+      };
+      window.openfalSetApiKey = function (value) {
+        if (value) localStorage.setItem(KEY_STORAGE, value);
+        else localStorage.removeItem(KEY_STORAGE);
+        const el = document.getElementById("apiKeyInput");
+        if (el) {
+          el.title = value
+            ? "API key set — sent as Authorization header on every request"
+            : "Paste the server API key here when the server runs with --api-key";
+          el.style.borderColor = value ? "var(--accent)" : "var(--border)";
+        }
+      };
+      const keyEl = document.getElementById("apiKeyInput");
+      if (keyEl) {
+        keyEl.value = localStorage.getItem(KEY_STORAGE) || "";
+        window.openfalSetApiKey(keyEl.value);
+      }
+    })();
+
     // =========================================================================
     // Shared & Studio State
     // =========================================================================

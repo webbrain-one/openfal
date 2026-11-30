@@ -257,7 +257,9 @@ def create_app(config: Optional[EngineConfig] = None) -> FastAPI:
 
         @app.middleware("http")
         async def api_key_auth_middleware(request: Request, call_next):
-            if request.method == "OPTIONS" or request.url.path in _PUBLIC_PATHS:
+            # /files/ media is referenced directly by <img>/<video> tags, which cannot
+            # attach an Authorization header; file names are unguessable random strings
+            if request.method == "OPTIONS" or request.url.path in _PUBLIC_PATHS or request.url.path.startswith("/files/"):
                 return await call_next(request)
             provided = _extract_request_api_key(request)
             if not provided or not hmac.compare_digest(provided, expected_key):
