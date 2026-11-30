@@ -32,10 +32,10 @@ from openfal.engine.memory_hierarchy import StrataMemoryHierarchy
 from openfal.runtime.common import (
     check_inference_dependencies,
     clear_device_cache,
-    compute_resident_blocks,
     ensure_model_configs,
     find_first_safetensors,
     load_safetensors_state_dict,
+    plan_resident_budget,
     resolve_compute_device_and_dtype,
 )
 from openfal.runtime.attention import prefer_cudnn_sdpa
@@ -414,25 +414,25 @@ class RealQwenImage21Runner:
         )
         self._pipe.set_progress_bar_config(disable=True)
 
-        # Configure Strata Counter/Pantry splitters (zero weight duplication)
-        te_resident = compute_resident_blocks(
-            self.config,
-            total_blocks=len(text_encoder.model.language_model.layers),
-            estimated_model_vram_gb=8.5,
+        # Configure Strata Counter/Pantry splitters (zero weight duplication).
+        # Both the text encoder and the DiT stay loaded at the same time, so size them
+        # against one shared budget: the DiT (hot path, every diffusion step) fills first,
+        # the text encoder (runs once per prompt) streams from pinned RAM when it cannot fit.
+        # The 2.0 GB reserve keeps room for the resident VAE and diffusion activations on
+        # top of the INT8 checkpoints (DiT ~6.8 GB, text encoder ~8.8 GB).
+        te_total = len(text_encoder.model.language_model.layers)
+        dit_total = len(transformer.transformer_blocks)
+        dit_resident, te_resident = plan_resident_budget(
+            self.config, [(dit_total, 6.8), (te_total, 8.8)], reserve_gb=2.0
         )
-        if te_resident < len(text_encoder.model.language_model.layers):
+        if te_resident < te_total:
             self._te_offloader = StrataBlockOffloadManager(
                 blocks=text_encoder.model.language_model.layers,
                 device=device,
                 resident_vram_blocks=te_resident,
             )
 
-        dit_resident = compute_resident_blocks(
-            self.config,
-            total_blocks=len(transformer.transformer_blocks),
-            estimated_model_vram_gb=7.8,
-        )
-        if dit_resident < len(transformer.transformer_blocks):
+        if dit_resident < dit_total:
             self._dit_offloader = StrataBlockOffloadManager(
                 blocks=transformer.transformer_blocks,
                 device=device,

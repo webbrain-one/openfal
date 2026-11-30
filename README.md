@@ -271,6 +271,8 @@ openfal serve --profile single_5090_32gb --port 8008
 
 The current real PyTorch runners select logical `cuda:0` (or MPS/CPU fallback). Profiles named `dual_*` describe memory planning configurations; they do not establish that these runners execute one expert per GPU, perform tensor parallelism, or eliminate PCIe transfers.
 
+When several resident components must share one GPU (e.g. the Qwen-Image-2.1 text encoder and diffusion transformer), their block residency is planned against a single shared VRAM budget in priority order, not sized independently. Sizing them independently lets each assume the whole device is available and can reserve more VRAM than the card has; the shared budget keeps the combined working set inside the profile's headroom and streams lower-priority components from pinned host RAM.
+
 Studio's memory/block map and `/v1/engine/status` are profile estimates. The response labels these as `telemetry_kind: "profile_estimate"`. RAM/VRAM totals, bandwidth and compute/DMA overlap are not live hardware measurements. The project does not publish validated comparative speedup or latency guarantees for every listed profile.
 
 `POST /v1/engine/sleep` evicts loaded inference models; `POST /v1/engine/wake` permits subsequent execution. CUDA context overhead can remain, and model loading on the next request takes time. Use device monitoring to measure actual allocations. Profile changes wait for active inference and unload cached model instances before the new profile is used.

@@ -228,6 +228,50 @@ def compute_resident_blocks(
     return resident
 
 
+def plan_resident_budget(
+    config: EngineConfig,
+    components: list[tuple[int, float]],
+    headroom_gb: float = 5.0,
+    reserve_gb: float = 0.0,
+) -> list[int]:
+    """
+    Allocate one shared VRAM budget across multiple model components that must be resident
+    at the same time (e.g. a diffusion transformer plus its text encoder).
+
+    `components` is a list of `(total_blocks, estimated_model_vram_gb)` tuples in priority
+    order: earlier components fill first, later ones get whatever remains. `reserve_gb` is
+    set aside for non-blocked resident weights (VAE, adapters) and activation buffers before
+    any component is sized. Returns one resident block count per component. This prevents
+    the classic overcommit bug where two independent `compute_resident_blocks` calls each
+    assume the whole device is available to them and together reserve more VRAM than the
+    card actually has.
+    """
+    profile = config.profile
+    if not components:
+        return []
+
+    effective_vram_gb = float(profile.total_vram_gb)
+    if profile.offload_strategy.value != "unified_memory" and torch.cuda.is_available():
+        try:
+            phys_gb = torch.cuda.get_device_properties(0).total_memory / (1024**3)
+            if phys_gb > 0:
+                effective_vram_gb = min(effective_vram_gb, phys_gb)
+        except Exception:
+            pass
+
+    remaining_gb = max(4.0, effective_vram_gb - headroom_gb - reserve_gb)
+    residents = []
+    for total_blocks, est_gb in components:
+        if total_blocks <= 0:
+            residents.append(0)
+            continue
+        fit_ratio = min(1.0, remaining_gb / max(0.1, est_gb))
+        resident = max(2, min(total_blocks, int(total_blocks * fit_ratio)))
+        residents.append(resident)
+        remaining_gb -= resident * est_gb / max(1, total_blocks)
+    return residents
+
+
 def use_synthetic_fallback() -> bool:
     """Explicit opt-in override for synthetic test rendering even if weights exist."""
     return os.environ.get("OPENFAL_SYNTHETIC_FALLBACK", "0") == "1"
