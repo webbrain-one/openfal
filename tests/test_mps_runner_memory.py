@@ -13,7 +13,8 @@ from openfal.engine.runner import OpenFalRunner
 import openfal.runtime.common as common
 
 
-_SLOTS = ("_real_qwen_runner", "_real_wan_animate_runner", "_real_wan_runner", "_real_minimax_runner")
+_SLOTS = ("_real_qwen_runner", "_real_wan_animate_runner", "_real_wan_runner", "_real_minimax_runner",
+          "_real_music_runner")
 
 
 class _Checkpoint:

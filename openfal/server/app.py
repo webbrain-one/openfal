@@ -24,7 +24,7 @@ from pydantic import ValidationError
 from openfal.config import EngineConfig, HARDWARE_PROFILES, get_default_config
 from openfal.engine.runner import OpenFalRunner
 from openfal.server.queue_manager import FalQueueManager
-from openfal.server.schemas import MiniMaxH3Input, ModelDownloadRequest, ProfileSwitchRequest
+from openfal.server.schemas import MiniMaxH3Input, MiniMaxMusic3Input, ModelDownloadRequest, ProfileSwitchRequest
 
 
 SUPPORTED_ENDPOINTS = [
@@ -172,6 +172,18 @@ SUPPORTED_ENDPOINTS = [
         "category": "Image-to-Image / Face Edit (MiniMax H3-Image)",
         "description": "Reference-guided image editing, style transfer, and portrait editing.",
     },
+    {
+        "id": "minimax/music3/text-to-music",
+        "alias": "fal-ai/minimax/music3/text-to-music",
+        "backend": "minimax_music3",
+        "partition": "MiniMax-Music-3",
+        "category": "Text-to-Music (MiniMax Music 3)",
+        "description": (
+            "Standalone MiniMax Music 3 text-to-music: lyrics plus a music description render a 44.1 kHz stereo "
+            "WAV (up to 300 s). Download it with `openfal download --component minimax_music3`; it is not part of "
+            "the MiniMax-H3 video/image bundles."
+        ),
+    },
 ]
 
 
@@ -194,7 +206,7 @@ def _extract_input_payload(raw_body: Dict[str, Any]) -> Dict[str, Any]:
     return raw_body
 
 
-def _validate_generation_payload(raw_body: Dict[str, Any]) -> Dict[str, Any]:
+def _validate_generation_payload(raw_body: Dict[str, Any], endpoint_id: str = "") -> Dict[str, Any]:
     if "input" in raw_body and not isinstance(raw_body["input"], dict):
         raise RequestValidationError([{
             "type": "dict_type",
@@ -203,8 +215,10 @@ def _validate_generation_payload(raw_body: Dict[str, Any]) -> Dict[str, Any]:
             "input": raw_body["input"],
         }])
     payload = _extract_input_payload(raw_body)
+    # MiniMax Music 3 is a separate contract: it requires `lyrics` and allows song-length durations.
+    schema = MiniMaxMusic3Input if "music" in endpoint_id else MiniMaxH3Input
     try:
-        return MiniMaxH3Input.model_validate(payload).model_dump()
+        return schema.model_validate(payload).model_dump()
     except ValidationError as exc:
         errors = exc.errors(include_url=False)
         wrapped_fields = raw_body.get("input", {})
@@ -540,8 +554,8 @@ def create_app(config: Optional[EngineConfig] = None) -> FastAPI:
     async def submit_to_fal_queue(
         endpoint_id: str, request: Request, raw_body: Dict[str, Any] = Body(...),
     ) -> dict:
-        validated = _validate_generation_payload(raw_body)
         norm_ep = _normalize_endpoint_id(endpoint_id)
+        validated = _validate_generation_payload(raw_body, norm_ep)
         base_url = _base_url_from_request(request)
         job = await asyncio.to_thread(
             queue_mgr.submit_job,
@@ -569,7 +583,7 @@ def create_app(config: Optional[EngineConfig] = None) -> FastAPI:
                 detail=f"Unknown endpoint '{endpoint_id}'. See GET /v1/endpoints for supported Wan 2.2 MoE, Qwen-Image-2.1, and MiniMax H3 routes.",
             )
 
-        validated = _validate_generation_payload(raw_body)
+        validated = _validate_generation_payload(raw_body, norm_ep)
         base_url = _base_url_from_request(request)
 
         # Support queue mode via query param `?queue=true` or header `x-fal-queue: true`

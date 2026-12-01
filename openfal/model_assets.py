@@ -59,6 +59,15 @@ HF_CONFIGS = {
          "transformer_diffusers/config.json", "vae_diffusers/config.json"),
         ("modular_model_index.json", "scheduler/*.json", "transformer_diffusers/*.json", "vae_diffusers/*.json"),
     ),
+    "minimax_music3": ConfigAssets(
+        "MiniMaxAI/MiniMax-Music3", "MiniMax-Music-3/hf_configs",
+        ("modular_model_index.json", "language_model/config.json", "condition_encoder/config.json",
+         "transformer/config.json", "vocoder/config.json", "rvq_depth_decoder/config.json",
+         "scheduler/scheduler_config.json", "tokenizer/tokenizer.json", "tokenizer/tokenizer_config.json"),
+        ("modular_model_index.json", "language_model/config.json", "language_model/generation_config.json",
+         "condition_encoder/config.json", "transformer/config.json", "vocoder/config.json",
+         "rvq_depth_decoder/config.json", "scheduler/*.json", "tokenizer/*"),
+    ),
 }
 for _key, _variant in (
     ("wan22_t2v_moe", "Wan2.2-T2V-A14B"),
@@ -99,6 +108,11 @@ WEIGHT_GROUPS = {
     "qwen3_vl": (("*qwen3vl_32b*.safetensors",),),
     "vae": (("*minimax_h3_video_vae*.safetensors",), ("*minimax_h3_audio_vae*.safetensors",)),
     "sulphur3": (("*s3*.safetensors",),),
+    "minimax_music3": (
+        ("*minimax_music3_dit*.safetensors",),
+        ("*minimax_music3_text_encoder*.safetensors",),
+        ("*minimax_music3_dav*.safetensors",),
+    ),
 }
 COMPONENT_DEPENDENCIES = {"fl2va": ("qwen3_vl", "vae"), "ref2va": ("qwen3_vl", "vae"), "h3-image": ("qwen3_vl",), "sulphur3": ("qwen3_vl", "vae")}
 WAN_SHARED_FILES = (

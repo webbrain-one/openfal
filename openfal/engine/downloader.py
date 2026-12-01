@@ -457,16 +457,66 @@ MODEL_COMPONENTS: Dict[str, ModelComponentSpec] = {
             ),
         },
     ),
+    "minimax_music3": ModelComponentSpec(
+        component_id="minimax_music3",
+        display_name="MiniMax Music 3 (Standalone Text-to-Music: Global LM + Local RVQ LM + Flow-VAE)",
+        hf_repo_id="Comfy-Org/MiniMax-Music-3",
+        subdir="MiniMax-Music-3",
+        allow_patterns=[
+            "diffusion_models/minimax_music3_dit_int8_convrot.safetensors",
+            "text_encoders/minimax_music3_text_encoder_pruned_int8_convrot.safetensors",
+            "vae/minimax_music3_dav.safetensors",
+        ],
+        approx_bf16_gb=21.8,
+        approx_fp8_gb=11.9,
+        approx_int4_gb=11.9,
+        description=(
+            "Standalone MiniMax Music 3 text-to-music stack (lyrics + structured caption to 44.1 kHz stereo WAV). "
+            "Shares no checkpoint with the MiniMax-H3 video/image pack and is excluded from the `all` bundle."
+        ),
+        is_dit_partition=False,
+        quant_sources={
+            "fp8_e4m3": QuantSourceSpec(
+                repo_id="Comfy-Org/MiniMax-Music-3",
+                allow_patterns=[
+                    "diffusion_models/minimax_music3_dit_int8_convrot.safetensors",
+                    "text_encoders/minimax_music3_text_encoder_pruned_int8_convrot.safetensors",
+                    "vae/minimax_music3_dav.safetensors",
+                ],
+                approx_gb=11.9,
+            ),
+            "int4_awq": QuantSourceSpec(
+                repo_id="Comfy-Org/MiniMax-Music-3",
+                allow_patterns=[
+                    "diffusion_models/minimax_music3_dit_int8_convrot.safetensors",
+                    "text_encoders/minimax_music3_text_encoder_pruned_int8_convrot.safetensors",
+                    "vae/minimax_music3_dav.safetensors",
+                ],
+                approx_gb=11.9,
+            ),
+            "bf16": QuantSourceSpec(
+                repo_id="Comfy-Org/MiniMax-Music-3",
+                allow_patterns=[
+                    "diffusion_models/minimax_music3_dit_fp16.safetensors",
+                    "text_encoders/minimax_music3_text_encoder_pruned_bf16.safetensors",
+                    "vae/minimax_music3_dav.safetensors",
+                ],
+                approx_gb=21.8,
+            ),
+        },
+    ),
 }
 
 COMPONENT_BUNDLES: Dict[str, List[str]] = {
-    # "all" is the canonical multi-backend install and intentionally excludes Sulphur-3,
-    # which is an alternative FL2VA DiT rather than an additional backend.
+    # "all" is the canonical multi-backend install and intentionally excludes Sulphur-3, which is
+    # an alternative FL2VA DiT rather than an additional backend, and MiniMax Music 3, a standalone
+    # text-to-music stack that is opt-in through the `music-only` bundle.
     "all": ["wan22_t2v_moe", "wan22_i2v_moe", "wan22_animate", "qwen_image_21", "fl2va", "ref2va", "h3-image", "qwen3_vl", "vae"],
     "minimax-only": ["fl2va", "ref2va", "h3-image", "qwen3_vl", "vae"],
     "minimax-omni-compact": ["ref2va", "qwen3_vl", "vae"],
     "minimax-sulphur": ["sulphur3", "qwen3_vl", "vae"],
     "alibaba-only": ["wan22_t2v_moe", "wan22_i2v_moe", "wan22_animate", "qwen_image_21"],
+    "music-only": ["minimax_music3"],
 }
 
 
