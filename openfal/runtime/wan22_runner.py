@@ -27,11 +27,11 @@ from openfal.engine.memory_hierarchy import StrataMemoryHierarchy
 from openfal.runtime.common import (
     check_inference_dependencies,
     clear_device_cache,
-    compute_resident_blocks,
     encode_frames_to_mp4,
     ensure_model_configs,
     find_matching_safetensors,
     load_safetensors_state_dict,
+    plan_resident_budget,
     resolve_compute_device_and_dtype,
 )
 from openfal.runtime.attention import prefer_cudnn_sdpa
@@ -350,7 +350,11 @@ class RealWan22Runner:
         model.eval()
 
         num_blocks = len(model.blocks)
-        resident = compute_resident_blocks(self.config, total_blocks=num_blocks, estimated_model_vram_gb=14.3)
+        # Size the expert against the full device budget minus a reserve for the resident
+        # VAE, video-diffusion activation buffers (long token sequences) and CUDA context.
+        # Independent sizing without this reserve overcommits on 16 GB cards and OOMs at
+        # the first denoising allocation.
+        (resident,) = plan_resident_budget(self.config, [(num_blocks, 14.3)], reserve_gb=3.0)
         offloader: Optional[StrataBlockOffloadManager] = None
         if resident < num_blocks:
             offloader = StrataBlockOffloadManager(
