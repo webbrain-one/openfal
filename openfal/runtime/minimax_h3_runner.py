@@ -5,7 +5,9 @@ Real PyTorch / Diffusers inference engine for MiniMax-H3 (33B Dense Multimodal D
 
 Supports both official unpruned HF weights AND `Comfy-Org/MiniMax-H3` pruned FP8 / INT8 ConvRot
 single-file checkpoints (`minimax_h3_fl2va_pruned_fp8_scaled.safetensors` with rank-8 `adaln_t_table`),
-plus Qwen3-VL-32B Layer-50 streamed text/vision conditioning (`StrataBlockOffloadManager`),
+plus drop-in `SulphurAI/Sulphur-3` FL2VA fine-tunes (`Sulphur-3/quantized/s3_raw_int8.safetensors`), which
+override the local FL2VA DiT when installed, plus Qwen3-VL-32B Layer-50 streamed text/vision conditioning
+(`StrataBlockOffloadManager`),
 30/50 Counter + 20/50 Pinned RAM Pantry DiT offloading, MiniMax-H3 ViT Video VAE, and BigVGAN Stereo Audio VAE.
 """
 
@@ -521,10 +523,17 @@ class RealMiniMaxH3Runner:
 
     def _find_weights(self, partition: str) -> Dict[str, Optional[Path]]:
         dit = None
+        sulphur_dir = self.weights_dir / "Sulphur-3"
         if partition == "Ref2VA":
-            dit = find_matching_safetensors(self.weights_dir / "Ref2VA", ["minimax_h3_ref2va"])
+            dit = find_matching_safetensors(sulphur_dir, ["s3_ref2va"]) or find_matching_safetensors(
+                self.weights_dir / "Ref2VA", ["minimax_h3_ref2va"]
+            )
         elif partition == "FL2VA":
-            dit = find_matching_safetensors(self.weights_dir / "FL2VA", ["minimax_h3_fl2va"])
+            dit = (
+                find_matching_safetensors(sulphur_dir, ["s3_raw_int8"])
+                or find_matching_safetensors(sulphur_dir, ["s3."])
+                or find_matching_safetensors(self.weights_dir / "FL2VA", ["minimax_h3_fl2va"])
+            )
         elif partition == "H3-Image":
             dit = find_matching_safetensors(self.weights_dir / "H3-Image" / "diffusion_models", ["minimax_h3_image"])
             if dit is None:

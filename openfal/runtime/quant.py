@@ -9,7 +9,11 @@ Supports:
    keeping weights 8-bit in GPU VRAM and pinned CPU RAM.
 2. `fp8_scaled`: `torch.float8_e4m3fn` weights paired with `weight_scale` / `scale_weight`
    `float32` scaling factors (`Wan 2.2`, `MiniMax-H3`).
-3. `StrataBlockOffloadManager`: Keeps `resident_vram_blocks` permanently on GPU (Counter) and
+3. `int8_tensorwise`: plain per-row `torch.int8` weights with `float32` scales and no Hadamard
+   rotation. The Hadamard transform is applied only when the checkpoint's per-tensor `.comfy_quant`
+   metadata declares `"convrot": true`; tensors that omit it (for example `SulphurAI/Sulphur-3`
+   `quantized/s3_raw_int8.safetensors`) are dequantized directly.
+4. `StrataBlockOffloadManager`: Keeps `resident_vram_blocks` permanently on GPU (Counter) and
    streams remaining DiT blocks from read-only pinned host CPU RAM (Pantry) via async CUDA
    H2D `Stream` prefetching — evicting by restoring O(1) pinned CPU tensor handles with zero
    D2H copy overhead.
@@ -500,7 +504,7 @@ def quantized_module_swap_from_state_dict(
         b_tensor = state_dict.get(b_key)
         s_tensor = state_dict.get(scale_key) if scale_key else None
 
-        is_convrot = bool(qmeta.get("convrot", is_i8))
+        is_convrot = bool(qmeta.get("convrot", False))
         group_size = int(qmeta.get("convrot_groupsize", 256))
 
         if (isinstance(mod, nn.Embedding) or mod_name in emb_set) and is_i8:

@@ -77,7 +77,7 @@ for _key, _variant in (
 def config_keys_for_component(component_id: str) -> tuple[str, ...]:
     if component_id == "h3-image":
         return ("minimax_h3", "minimax_h3_image")
-    if component_id in ("fl2va", "ref2va", "qwen3_vl", "vae"):
+    if component_id in ("fl2va", "ref2va", "qwen3_vl", "vae", "sulphur3"):
         return ("minimax_h3",)
     return (component_id,)
 
@@ -98,8 +98,9 @@ WEIGHT_GROUPS = {
     "h3-image": (("*minimax_h3_image_pruned*.safetensors", "diffusion_models/minimax_h3_image*.safetensors"), ("*minimax_h3_image_vae*.safetensors",)),
     "qwen3_vl": (("*qwen3vl_32b*.safetensors",),),
     "vae": (("*minimax_h3_video_vae*.safetensors",), ("*minimax_h3_audio_vae*.safetensors",)),
+    "sulphur3": (("*s3*.safetensors",),),
 }
-COMPONENT_DEPENDENCIES = {"fl2va": ("qwen3_vl", "vae"), "ref2va": ("qwen3_vl", "vae"), "h3-image": ("qwen3_vl",)}
+COMPONENT_DEPENDENCIES = {"fl2va": ("qwen3_vl", "vae"), "ref2va": ("qwen3_vl", "vae"), "h3-image": ("qwen3_vl",), "sulphur3": ("qwen3_vl", "vae")}
 WAN_SHARED_FILES = (
     "split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors",
     "split_files/vae/wan_2.1_vae.safetensors",

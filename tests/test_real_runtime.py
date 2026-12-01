@@ -855,3 +855,62 @@ def test_pinned_module_stager_and_cudnn_sdpa_context_on_cpu():
         q = torch.randn(1, 2, 8, 16)
         attn_out = torch.nn.functional.scaled_dot_product_attention(q, q, q)
         assert attn_out.shape == q.shape
+
+
+def _comfy_quant_tensor(meta: dict) -> torch.Tensor:
+    import json
+
+    data = json.dumps(meta).encode("utf-8")
+    return torch.tensor(list(data), dtype=torch.uint8)
+
+
+def test_int8_tensorwise_without_convrot_key_is_not_hadamard_rotated():
+    """Plain per-row INT8 (e.g. Sulphur-3 `s3_raw_int8`) must not receive a Hadamard transform."""
+    torch.manual_seed(3)
+
+    class Tiny(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.fc = nn.Linear(4, 3)
+
+    w_orig = torch.randn(3, 4, dtype=torch.float32)
+    scale = (w_orig.abs().amax(dim=-1, keepdim=True) / 127.0).clamp(min=1e-8).to(torch.float32)
+    q = torch.clamp(torch.round(w_orig / scale), -127, 127).to(torch.int8)
+    state_dict = {
+        "fc.weight": q,
+        "fc.weight_scale": scale,
+        "fc.comfy_quant": _comfy_quant_tensor(
+            {"format": "int8_tensorwise", "orig_dtype": "torch.bfloat16", "per_row": True}
+        ),
+    }
+    model = Tiny()
+    missing, unexpected = quantized_module_swap_from_state_dict(model, state_dict, compute_dtype=torch.float32)
+    assert isinstance(model.fc, StrataConvRotLinear)
+    assert model.fc.convrot is False
+    assert unexpected == []
+    x = torch.randn(2, 4, dtype=torch.float32)
+    torch.testing.assert_close(model.fc(x), F.linear(x, q.to(torch.float32) * scale))
+
+
+def test_explicit_convrot_true_int8_still_rotates():
+    """Declaring `"convrot": true` keeps applying the Hadamard transform (existing checkpoints)."""
+    torch.manual_seed(4)
+
+    class Tiny(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.fc = nn.Linear(8, 4)
+
+    w_orig = torch.randn(4, 8, dtype=torch.float32)
+    q, scale = _make_convrot_i8(w_orig, group_size=8)
+    state_dict = {
+        "fc.weight": q,
+        "fc.weight_scale": scale,
+        "fc.comfy_quant": _comfy_quant_tensor({"format": "int8_tensorwise", "convrot": True, "convrot_groupsize": 8}),
+    }
+    model = Tiny()
+    quantized_module_swap_from_state_dict(model, state_dict, compute_dtype=torch.float32)
+    assert isinstance(model.fc, StrataConvRotLinear)
+    assert model.fc.convrot is True
+    torch.testing.assert_close(model.fc.dequantized_weight(torch.float32), w_orig, atol=0.06, rtol=0.06)
+

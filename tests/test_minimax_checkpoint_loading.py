@@ -5,7 +5,9 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from openfal.config import EngineConfig
 from openfal.runtime.minimax_h3_runner import (
+    RealMiniMaxH3Runner,
     _materialize_remaining_meta,
     _load_minimax_references,
     _retain_conditioning_hidden_state,
@@ -168,3 +170,31 @@ def test_qwen_conditioner_retains_only_exact_prenorm_layer_output():
         # This specifically catches accidental substitution by the final RMSNorm.
         assert not torch.allclose(result.hidden_states[2], result.last_hidden_state)
         assert model(input_ids=ids, use_cache=False).hidden_states is None
+
+
+def _touch(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"{}")
+    return path
+
+
+def test_fl2va_prefers_installed_sulphur3_over_stock_checkpoint(tmp_path):
+    stock = _touch(tmp_path / "FL2VA" / "diffusion_models" / "minimax_h3_fl2va_pruned_fp8_scaled.safetensors")
+    sulphur = _touch(tmp_path / "Sulphur-3" / "quantized" / "s3_raw_int8.safetensors")
+    runner = RealMiniMaxH3Runner(EngineConfig(weights_dir=tmp_path), memory=None)
+    assert runner._find_weights("FL2VA")["dit"] == sulphur
+    assert runner.has_weights_for("FL2VA")
+    # Removing the Sulphur-3 override restores the stock FL2VA DiT.
+    sulphur.unlink()
+    assert runner._find_weights("FL2VA")["dit"] == stock
+
+
+def test_sulphur3_int8_is_not_selected_for_ref2va_partition(tmp_path):
+    sulphur = _touch(tmp_path / "Sulphur-3" / "quantized" / "s3_raw_int8.safetensors")
+    runner = RealMiniMaxH3Runner(EngineConfig(weights_dir=tmp_path), memory=None)
+    assert runner._find_weights("FL2VA")["dit"] == sulphur
+    assert runner._find_weights("Ref2VA")["dit"] is None
+    # The Ref2VA-specific Sulphur variant is only used by the Ref2VA partition.
+    ref = _touch(tmp_path / "Sulphur-3" / "s3_ref2va.safetensors")
+    assert runner._find_weights("Ref2VA")["dit"] == ref
+
