@@ -428,12 +428,44 @@ MODEL_COMPONENTS: Dict[str, ModelComponentSpec] = {
             ),
         },
     ),
+    "sulphur3": ModelComponentSpec(
+        component_id="sulphur3",
+        display_name="Sulphur-3 (Uncensored MiniMax-H3 FL2VA Fine-tune, Pre-Quantized INT8)",
+        hf_repo_id="SulphurAI/Sulphur-3",
+        subdir="Sulphur-3",
+        allow_patterns=["quantized/s3_raw_int8.safetensors"],
+        approx_bf16_gb=40.2,
+        approx_fp8_gb=20.9,
+        approx_int4_gb=11.4,
+        description="MiniMax-H3 FL2VA DiT fine-tune (video + stereo audio). Drop-in override for the local FL2VA partition; shares the Qwen3-VL encoder and MiniMax-H3 VAEs.",
+        is_dit_partition=True,
+        quant_sources={
+            "fp8_e4m3": QuantSourceSpec(
+                repo_id="SulphurAI/Sulphur-3",
+                allow_patterns=["quantized/s3_raw_int8.safetensors"],
+                approx_gb=20.9,
+            ),
+            "int4_awq": QuantSourceSpec(
+                repo_id="SulphurAI/Sulphur-3",
+                allow_patterns=["quantized/s3_w4a8.safetensors"],
+                approx_gb=11.4,
+            ),
+            "bf16": QuantSourceSpec(
+                repo_id="SulphurAI/Sulphur-3",
+                allow_patterns=["s3.safetensors", "s3_ref2va.safetensors"],
+                approx_gb=40.2,
+            ),
+        },
+    ),
 }
 
 COMPONENT_BUNDLES: Dict[str, List[str]] = {
-    "all": list(MODEL_COMPONENTS.keys()),
+    # "all" is the canonical multi-backend install and intentionally excludes Sulphur-3,
+    # which is an alternative FL2VA DiT rather than an additional backend.
+    "all": ["wan22_t2v_moe", "wan22_i2v_moe", "wan22_animate", "qwen_image_21", "fl2va", "ref2va", "h3-image", "qwen3_vl", "vae"],
     "minimax-only": ["fl2va", "ref2va", "h3-image", "qwen3_vl", "vae"],
     "minimax-omni-compact": ["ref2va", "qwen3_vl", "vae"],
+    "minimax-sulphur": ["sulphur3", "qwen3_vl", "vae"],
     "alibaba-only": ["wan22_t2v_moe", "wan22_i2v_moe", "wan22_animate", "qwen_image_21"],
 }
 

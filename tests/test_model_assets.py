@@ -212,5 +212,75 @@ def test_invalid_install_options_cannot_silently_fallback(monkeypatch, tmp_path,
         pytest.fail("Invalid install options must fail before downloads")
     monkeypatch.setattr(manager, "_download_from_hf_hub", forbidden)
     with pytest.raises(ValueError, match=value):
-        manager.start_download_or_pack(component_id="qwen_image_21", run_async=False, **{option: value})
+        manager.start_download_or_pack(component_id="qwen3_image_21", run_async=False, **{option: value})
     assert manager._tasks == {}
+
+
+def test_sulphur3_is_a_distinct_component_excluded_from_all_bundle():
+    from openfal.engine.downloader import COMPONENT_BUNDLES
+
+    spec = MODEL_COMPONENTS["sulphur3"]
+    assert spec.subdir == "Sulphur-3"
+    assert "sulphur3" not in COMPONENT_BUNDLES["all"]
+    assert "sulphur3" not in COMPONENT_BUNDLES["minimax-only"]
+    assert COMPONENT_BUNDLES["minimax-sulphur"] == ["sulphur3", "qwen3_vl", "vae"]
+
+
+def test_sulphur3_resolves_quantized_int8_source():
+    spec = MODEL_COMPONENTS["sulphur3"]
+    src = StrataModelManager.resolve_download_source(spec, quantization="fp8_e4m3")
+    assert src.repo_id == "SulphurAI/Sulphur-3"
+    assert src.allow_patterns == ["quantized/s3_raw_int8.safetensors"]
+
+
+def test_sulphur3_download_expands_shared_dependencies(monkeypatch, tmp_path):
+    manager = StrataModelManager(tmp_path)
+    requested = []
+    def download(**kwargs):
+        requested.append(kwargs["spec"].component_id)
+    monkeypatch.setattr(manager, "_download_from_hf_hub", download)
+    monkeypatch.setattr(manager, "_missing_component_assets", lambda _: [])
+    task = manager.start_download_or_pack(component_id="sulphur3", run_async=False)
+    assert task.status == "COMPLETED", task.error
+    assert requested == ["qwen3_vl", "vae", "sulphur3"]
+
+
+@pytest.mark.parametrize("quantization,reason", [
+    ("int4_awq", "does not support"),
+    ("bf16", "official BF16 repository shards"),
+])
+def test_sulphur3_w4a8_and_bf16_installs_are_blocked(monkeypatch, tmp_path, quantization, reason):
+    manager = StrataModelManager(tmp_path)
+    def forbidden(**kwargs):
+        pytest.fail("Blocked installs must fail before the first download")
+    monkeypatch.setattr(manager, "_download_from_hf_hub", forbidden)
+    task = manager.start_download_or_pack(component_id="sulphur3", quantization=quantization, run_async=False)
+    assert task.status == "FAILED"
+    assert reason in task.error
+
+
+def _install_sulphur3_dependencies(tmp_path):
+    _metadata(tmp_path, "minimax_h3")
+    _write(tmp_path / MODEL_COMPONENTS["qwen3_vl"].subdir, "qwen3vl_32b_minimax_h3_int8_convrot.safetensors")
+    _write(tmp_path / MODEL_COMPONENTS["vae"].subdir, "minimax_h3_video_vae_int8_convrot.safetensors")
+    _write(tmp_path / MODEL_COMPONENTS["vae"].subdir, "minimax_h3_audio_vae_fp32.safetensors")
+
+
+def test_sulphur3_installed_only_with_supported_int8_checkpoint(tmp_path):
+    manager = StrataModelManager(tmp_path)
+    _install_sulphur3_dependencies(tmp_path)
+    assert not manager.get_component_status("sulphur3")["installed"]
+    _write(tmp_path / "Sulphur-3", "quantized/s3_raw_int8.safetensors")
+    status = manager.get_component_status("sulphur3")
+    assert status["installed"]
+    assert status["missing_assets"] == []
+
+
+def test_sulphur3_w4a8_checkpoint_never_reports_installed(tmp_path):
+    manager = StrataModelManager(tmp_path)
+    _install_sulphur3_dependencies(tmp_path)
+    _write(tmp_path / "Sulphur-3", "quantized/s3_w4a8.safetensors")
+    status = manager.get_component_status("sulphur3")
+    assert not status["installed"]
+    assert any("Unsupported checkpoint format" in issue for issue in status["missing_assets"])
+

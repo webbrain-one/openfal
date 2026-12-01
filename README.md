@@ -152,6 +152,7 @@ Sizes below are approximate download sizes for the supported FP8/INT8 selection,
 | `wan22_animate` | Animate DiT and conditioning/preprocessing assets, with shared Wan dependencies | 21.7 GB |
 | `alibaba-only` | Wan T2V, I2V, Animate assets and Qwen Image, with shared encoders/VAEs | 98.6 GB |
 | `minimax-omni-compact` | Ref2VA and shared Qwen3-VL-32B/video/audio VAEs | 48.0 GB |
+| `minimax-sulphur` | Sulphur-3 FL2VA fine-tune and shared Qwen3-VL-32B/video/audio VAEs | 49.4 GB |
 | `minimax-only` | FL2VA, Ref2VA, H3-Image and shared components | 88.1 GB |
 | `all` | Both model families | 186.7 GB |
 
@@ -161,10 +162,13 @@ The compact MiniMax bundle supplies Ref2VA; it does not contain the dedicated FL
 openfal download --component alibaba-only --quant fp8_e4m3
 openfal download --component minimax-only --quant fp8_e4m3
 openfal download --component minimax-omni-compact --quant fp8_e4m3
+openfal download --component minimax-sulphur --quant fp8_e4m3
 openfal download --component all --quant fp8_e4m3
 ```
 
-Individual IDs are `wan22_t2v_moe`, `wan22_i2v_moe`, `wan22_animate`, `qwen_image_21`, `fl2va`, `ref2va`, `h3-image`, `qwen3_vl`, and `vae`. Individual MiniMax DiT installs include their shared encoder/decoder dependencies. Wan components share their UMT5 encoder and compatible VAE.
+Individual IDs are `wan22_t2v_moe`, `wan22_i2v_moe`, `wan22_animate`, `qwen_image_21`, `fl2va`, `ref2va`, `h3-image`, `qwen3_vl`, `vae`, and `sulphur3`. Individual MiniMax DiT installs include their shared encoder/decoder dependencies. Wan components share their UMT5 encoder and compatible VAE.
+
+Sulphur-3 (`SulphurAI/Sulphur-3`) is an uncensored MiniMax-H3 FL2VA fine-tune, so it reuses the MiniMax-H3 encoder, VAEs, scheduler and routes. Install it with `openfal download --component sulphur3 --quant fp8_e4m3` (or the `minimax-sulphur` bundle). Once `weights/MiniMax-H3/Sulphur-3/` holds a supported checkpoint, it takes the place of the stock FL2VA DiT for the `minimax/h3/text-to-video` and `minimax/h3/image-to-video` routes; with no Sulphur-3 files the original FL2VA checkpoint is used. Install the quantized `quantized/s3_raw_int8.safetensors` (INT8, ~21 GB). The repo's W4A8 file follows the project-wide rule that W4A8, GGUF and NVFP4 are not run, and its unquantized `s3.safetensors` is a single-file BF16 checkpoint you can place by hand rather than download.
 
 Completed Hugging Face downloads are reused where their local metadata permits. Interrupted downloads can be resumed by rerunning the same command. Inspect before removing files:
 

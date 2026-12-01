@@ -922,6 +922,7 @@
         <button class="btn-primary" onclick="triggerModelInstall('alibaba-only', 'hf_hub', 'fp8_e4m3')">Install ONLY Alibaba (~94GB FP8)</button>
         <button class="btn-secondary" style="border-color:var(--accent);" onclick="triggerModelInstall('minimax-only', 'hf_hub', 'fp8_e4m3')">Install ONLY MiniMax-H3 (~88GB FP8)</button>
         <button class="btn-secondary" onclick="triggerModelInstall('minimax-omni-compact', 'hf_hub', 'fp8_e4m3')">MiniMax Ref2VA (~48GB FP8/INT8)</button>
+        <button class="btn-secondary" onclick="triggerModelInstall('minimax-sulphur', 'hf_hub', 'fp8_e4m3')">Sulphur-3 FL2VA fine-tune (~49GB INT8)</button>
       </div>
       <div id="modelHubProgressWrap" style="display:none;margin-top:8px;">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
@@ -1495,6 +1496,16 @@
           defaultDuration: 5,
           hasAudio: true,
           example: "Aerial drone shot flying over emerald ocean waves crashing on dramatic basalt cliffs at sunrise, crashing surf and wind audio.",
+        },
+        {
+          endpoint: "minimax/h3/text-to-video",
+          name: "Sulphur 3 (with Audio)",
+          component: "sulphur3",
+          desc: "Uncensored MiniMax-H3 FL2VA fine-tune; drop-in override with native stereo audio (INT8).",
+          maxDuration: 15,
+          defaultDuration: 5,
+          hasAudio: true,
+          example: "A cinematic slow push-in on a candlelit figure in a rain-soaked alley, low ambient hum and distant traffic.",
         },
       ],
       i2v: [
