@@ -43,6 +43,9 @@ from openfal.runtime.quant import (
     quantized_module_swap_from_state_dict,
 )
 from openfal.runtime.attention import configure_qwen_prompt_attention, prefer_cudnn_sdpa
+from openfal.runtime.minimax_h3_memory import (
+    GIB, device_budget_bytes, module_bytes, plan_video_memory, vae_working_bytes, video_workload,
+)
 from openfal.runtime.qwen_image_runner import convert_qwen3vl_text_encoder_state_dict
 
 
@@ -777,11 +780,27 @@ class RealMiniMaxH3Runner:
 
         num_blocks = len(transformer.transformer_blocks)
         dit_resident = compute_resident_blocks(self.config, num_blocks, estimated_model_vram_gb=20.0)
+        self._set_dit_residency(transformer, device, dit_resident)
+        if on_log:
+            on_log(
+                f"[{label}] Loaded '{dit_path.name}' "
+                f"({num_blocks} blocks, pruned={adaln_t_table is not None}, all active weights verified)"
+            )
+        return transformer
+
+    def _set_dit_residency(self, transformer: nn.Module, device: torch.device, resident: int) -> None:
+        if self._dit_offloader is not None:
+            self._dit_offloader.release_all_to_cpu()
+        if self._dit_stager is not None:
+            self._dit_stager.release()
+        if self._dit_on_gpu:
+            transformer.to("cpu")
+        self._dit_on_gpu = False
         self._dit_offloader = (
             StrataBlockOffloadManager(
-                transformer.transformer_blocks, device=device, resident_vram_blocks=dit_resident
+                transformer.transformer_blocks, device=device, resident_vram_blocks=resident
             )
-            if dit_resident < num_blocks
+            if resident < len(transformer.transformer_blocks)
             else None
         )
         self._dit_stager = (
@@ -789,13 +808,6 @@ class RealMiniMaxH3Runner:
             if (self._dit_offloader is None and device.type == "cuda")
             else None
         )
-        if on_log:
-            on_log(
-                f"[{label}] Loaded '{dit_path.name}' "
-                f"({dit_resident}/{num_blocks} Counter blocks, pruned={adaln_t_table is not None}, "
-                "all active weights verified)"
-            )
-        return transformer
 
     def _release_partition_dit(self, pipe: Any, device: torch.device) -> None:
         """Drop the ~20 GB MiniMax-H3 DiT from unified memory outside Stage 2 denoising."""
@@ -1072,6 +1084,7 @@ class RealMiniMaxH3Runner:
         keep_dit_warm: bool,
         log_msg_fn: Callable[[int, int], str],
         on_log: Optional[Callable[[str], None]] = None,
+        workload: Optional[Tuple[int, int]] = None,
     ) -> Tuple[Any, Any]:
         sub_blocks = pipe.blocks.sub_blocks
         tr_key = "transformer_ref" if partition == "Ref2VA" else "transformer"
@@ -1090,6 +1103,26 @@ class RealMiniMaxH3Runner:
 
         transformer = getattr(pipe, tr_key)
         try:
+            if workload is not None:
+                rows, decode_bytes = workload
+                block_sizes = [module_bytes(block) for block in transformer.transformer_blocks]
+                model_size = module_bytes(transformer)
+                capacity = device_budget_bytes(
+                    device, self.config.profile.total_vram_gb, model_size if self._dit_on_gpu else 0
+                )
+                plan = plan_video_memory(
+                    block_sizes, model_size - sum(block_sizes), capacity, rows, compute_dtype, decode_bytes, device.type
+                )
+                current = self._dit_offloader.resident_vram_blocks if self._dit_offloader else len(block_sizes)
+                keep_dit_warm = keep_dit_warm and plan.keep_warm
+                if current != plan.resident_blocks:
+                    self._set_dit_residency(transformer, device, plan.resident_blocks)
+                if on_log:
+                    on_log(
+                        f"[MiniMax-H3 memory estimate] {rows} packed rows, {capacity/GIB:.2f} GiB budget, "
+                        f"{plan.workspace_bytes/GIB:.2f} GiB denoising workspace, "
+                        f"{plan.resident_blocks}/{len(block_sizes)} resident DiT blocks, keep warm={keep_dit_warm}"
+                    )
             if self._dit_offloader is not None:
                 for name, child in transformer.named_children():
                     if name != "transformer_blocks":
@@ -1349,15 +1382,15 @@ class RealMiniMaxH3Runner:
                         tags_val.detach().cpu() if tags_val is not None else None,
                     )
 
-        keep_dit_warm = (
-            device.type == "cuda"
-            and self._dit_offloader is None
-            and self.config.profile.total_vram_gb >= 28.0
-        )
-
         # Stage 1b: Condition VAE encoding (when start/end/ref media is provided)
         has_cond_media = bool(start_image is not None or end_image is not None or refs)
         if has_cond_media:
+            # A FL2VA embedding cache hit can leave the previous DiT on CUDA.
+            # Check room before allocating the keyframe VAE and its input tensors.
+            if self._dit_on_gpu:
+                required = module_bytes(pipe.vae) + vae_working_bytes(width * height)
+                if device_budget_bytes(device, self.config.profile.total_vram_gb) < required:
+                    self._evict_dit(getattr(pipe, tr_key), device)
             pipe.vae.to(device)
             if getattr(pipe, "audio_vae", None) is not None and refs:
                 pipe.audio_vae.to(device)
@@ -1366,7 +1399,7 @@ class RealMiniMaxH3Runner:
             pipe.vae.to("cpu")
             if getattr(pipe, "audio_vae", None) is not None:
                 pipe.audio_vae.to("cpu")
-            if not keep_dit_warm:
+            if not self._dit_on_gpu:
                 clear_device_cache(device)
         else:
             pipe, state = sub_blocks["vae_encoder"](pipe, state)
@@ -1378,12 +1411,13 @@ class RealMiniMaxH3Runner:
             state=state,
             device=device,
             compute_dtype=compute_dtype,
-            keep_dit_warm=keep_dit_warm,
+            keep_dit_warm=device.type == "cuda" and self.config.profile.total_vram_gb >= 28.0,
             log_msg_fn=lambda c, p: (
                 f"[MiniMax-H3 Stage 2/3] Denoising 33B DiT ({c}/50 Counter, "
                 f"{p}/50 Pinned RAM Pantry)..."
             ),
             on_log=on_log,
+            workload=video_workload(pipe, state) if device.type in ("cuda", "mps") else None,
         )
 
         # Stage 3: Tiled ViT Video VAE + BigVGAN Audio VAE Decode -> H.264/AAC MP4
@@ -1405,7 +1439,7 @@ class RealMiniMaxH3Runner:
                 pipe, state = sub_blocks["decode"](pipe, state)
         pipe.vae.to("cpu")
         pipe.audio_vae.to("cpu")
-        if not keep_dit_warm:
+        if not self._dit_on_gpu:
             clear_device_cache(device)
         self.memory.finish_generation()
 

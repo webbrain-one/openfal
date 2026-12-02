@@ -105,11 +105,36 @@ def main():
     class TimedRunner(RealMiniMaxH3Runner):
         stage2_seconds = None
 
+        @contextmanager
+        def measure_stage_memory(self, name):
+            if not is_cuda:
+                yield
+                return
+            self.record_peak("between_stages")
+            torch.cuda.reset_peak_memory_stats(device)
+            try:
+                yield
+            finally:
+                self.record_peak(name)
+                torch.cuda.reset_peak_memory_stats(device)
+
+        def record_peak(self, stage):
+            for metric, counter in (("allocated", torch.cuda.max_memory_allocated),
+                                    ("reserved", torch.cuda.max_memory_reserved)):
+                key = f"peak_{stage}_torch_{metric}_mib"
+                value = counter(device) // 2**20
+                self.stage_peaks[key] = max(value, self.stage_peaks.get(key, 0))
+
+        def _run_stage1_text_encoder(self, *stage_args, **stage_kwargs):
+            with self.measure_stage_memory("stage1"):
+                return super()._run_stage1_text_encoder(*stage_args, **stage_kwargs)
+
         def _run_stage2_denoise(self, *stage_args, **stage_kwargs):
             synchronize()
             start = time.perf_counter()
             try:
-                return super()._run_stage2_denoise(*stage_args, **stage_kwargs)
+                with self.measure_stage_memory("stage2"):
+                    return super()._run_stage2_denoise(*stage_args, **stage_kwargs)
             finally:
                 synchronize()
                 self.stage2_seconds = round(time.perf_counter() - start, 3)
@@ -162,6 +187,7 @@ def main():
             "warmup": warmup, "metadata": metadata, "started": datetime.now(timezone.utc).isoformat(),
         }
         runner.stage2_seconds = None
+        runner.stage_peaks = {}
         synchronize()
         if is_cuda:
             torch.cuda.reset_peak_memory_stats(device)
@@ -189,8 +215,12 @@ def main():
         finally:
             record["stage2_seconds"] = runner.stage2_seconds
             if is_cuda:
-                record["peak_torch_allocated_mib"] = torch.cuda.max_memory_allocated(device) // 2**20
-                record["peak_torch_reserved_mib"] = torch.cuda.max_memory_reserved(device) // 2**20
+                runner.record_peak("between_stages")
+                record.update(runner.stage_peaks)
+                for metric in ("allocated", "reserved"):
+                    record[f"peak_torch_{metric}_mib"] = max(
+                        value for key, value in runner.stage_peaks.items() if key.endswith(f"_{metric}_mib")
+                    )
                 record["peak_entire_device_smi_mib"] = monitor.peak_vram_mib
             write_record(record_path, record)
             print(f"{label}: {record['status']}, wall={record.get('wall_seconds')}s, "
