@@ -202,20 +202,24 @@ def test_warm_video_replans_and_releases_previous_offload_hooks(monkeypatch, tmp
     monkeypatch.setattr(h3, "device_budget_bytes", budget)
 
     def denoise(rows):
+        counts = {}
         runner._run_stage2_denoise(
             "FL2VA", pipe, {}, torch.device("cuda"), torch.bfloat16, True,
-            lambda resident, streamed: "", workload=(rows, memory.GIB),
+            lambda resident, streamed: "", workload=(rows, memory.GIB), block_residency=counts,
         )
+        return counts
 
-    denoise(4096)
+    counts = denoise(4096)
     old_stager.release.assert_called_once()
     assert budget.call_args.args[2] == 8 * memory.GIB
     offloader = runner._dit_offloader
+    assert counts == {"vram_counter_blocks": offloader.resident_vram_blocks,
+                      "ram_pantry_blocks": 8 - offloader.resident_vram_blocks}
     assert offloader.resident_vram_blocks < 8 and not runner._dit_on_gpu
     assert not offloader._handles
     denoise(4096)
     assert runner._dit_offloader is offloader
-    denoise(100)
+    assert denoise(100) == {"vram_counter_blocks": 8, "ram_pantry_blocks": 0}
     assert runner._dit_offloader is None and runner._dit_on_gpu
     assert not any(block._forward_hooks or block._forward_pre_hooks for block in model.transformer_blocks)
     assert pipe.transformer is model

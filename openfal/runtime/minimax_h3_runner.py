@@ -1128,6 +1128,7 @@ class RealMiniMaxH3Runner:
         log_msg_fn: Callable[[int, int], str],
         on_log: Optional[Callable[[str], None]] = None,
         workload: Optional[Tuple[int, int]] = None,
+        block_residency: Optional[Dict[str, int]] = None,
     ) -> Tuple[Any, Any]:
         sub_blocks = pipe.blocks.sub_blocks
         tr_key = "transformer_ref" if partition == "Ref2VA" else "transformer"
@@ -1183,6 +1184,8 @@ class RealMiniMaxH3Runner:
                 on_log(log_msg_fn(counter_cnt, pantry_cnt))
             with prefer_cudnn_sdpa(device):
                 pipe, state = sub_blocks["denoise"](pipe, state)
+            if block_residency is not None and workload is not None:
+                block_residency.update(vram_counter_blocks=counter_cnt, ram_pantry_blocks=pantry_cnt)
         finally:
             if device.type == "mps":
                 if self._dit_offloader is not None:
@@ -1337,6 +1340,7 @@ class RealMiniMaxH3Runner:
         enable_audio: bool = True,
         on_log: Optional[Callable[[str], None]] = None,
         reference_image_short_edge: int = 2048,
+        block_residency: Optional[Dict[str, int]] = None,
     ) -> Path:
         """Run full 3-stage Strata MiniMax-H3 joint Video + 32kHz Stereo Audio generation."""
         refs = None
@@ -1463,6 +1467,7 @@ class RealMiniMaxH3Runner:
             ),
             on_log=on_log,
             workload=video_workload(pipe, state) if device.type in ("cuda", "mps") else None,
+            block_residency=block_residency,
         )
 
         # Stage 3: Tiled ViT Video VAE + BigVGAN Audio VAE Decode -> H.264/AAC MP4

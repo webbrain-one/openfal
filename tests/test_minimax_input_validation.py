@@ -118,6 +118,27 @@ def test_ref2va_dispatches_reference_image_size(runner, tmp_path, options, expec
     assert call.get("reference_image_short_edge", 2048) == expected
 
 
+def test_real_video_response_uses_only_the_current_requests_block_counts(runner, monkeypatch):
+    runtime = runner._real_minimax_runner
+    generate = runtime.generate_video
+
+    def planned_video(**kwargs):
+        kwargs["block_residency"].update(vram_counter_blocks=39, ram_pantry_blocks=11)
+        generate(**kwargs)
+
+    monkeypatch.setattr(runtime, "generate_video", planned_video)
+    stats = runner.execute("minimax/h3/text-to-video", {})["strata_engine"]
+    assert (stats["vram_counter_blocks"], stats["ram_pantry_blocks"]) == (39, 11)
+
+    # A subsequent unplanned run reports its profile defaults.
+    monkeypatch.setattr(runtime, "generate_video", generate)
+    stats = runner.execute("minimax/h3/text-to-video", {})["strata_engine"]
+    resident = runner.config.profile.resident_vram_blocks
+    assert (stats["vram_counter_blocks"], stats["ram_pantry_blocks"]) == (
+        resident, runner.config.profile.total_dit_blocks - resident,
+    )
+
+
 @pytest.mark.parametrize("endpoint,edge", [
     ("minimax/h3/reference-to-video", 512),
     ("minimax/h3/text-to-video", 2048),
