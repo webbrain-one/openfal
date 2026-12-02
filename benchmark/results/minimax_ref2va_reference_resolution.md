@@ -25,6 +25,8 @@ We repeated seed 42 with the same references, prompt, checkpoints and six-point 
 
 At 2048 px, total time fell by 59.3% and peak reserved memory fell below the device's 32,606 MiB capacity. Qwen conditioning set the new 28,545 MiB allocation peak, while denoising peaked at 22,155 MiB. At 1024 px, total times differed by 0.8 s and peak reserved memory fell by 5,496 MiB. These are single runs per setting on one Windows GPU. After warm-up CUDA reported zero free MiB at the start of both original cases and about 30 GiB before each new case. The measurements include this difference in memory pressure.
 
+We also checked the FL2VA text-to-video route with one prompt, seed 42, six scheduler points and no reference media. At 832×480, increasing the output from 39 to 124 frames raised the packed sequence from 4,827 to 14,861 rows and the estimated workspace from 5.47 to 8.54 GiB. All 50 denoiser blocks fit in both cases. At 1344×768 and 124 frames the estimate rose to 15.51 GiB for 37,727 rows. The runner kept 34 blocks on the GPU, streamed 16 and released the transformer before decoding. FFprobe confirmed the requested aligned frame counts and stereo audio in all three MP4s.
+
 Each new MP4 matched the SHA-256 of the corresponding original file. The hashes were `26769e7fce60c3fd99b0dedd8e609b38441c7b041629e21ba4848fd935741229` at 2048 px and `a8a76db0d7840c7492e9496cd979bd01f90ed6bb9611e64dfbdc326c55e18da1` at 1024 px. FFprobe counted 73 H.264 frames at 832×480 and 24 fps with 32 kHz stereo AAC in all four files.
 
 To reproduce the request-aware measurements, use the production code at `a7afdb0` and a fresh output directory. The measured process started before that commit, so its JSON records show the preceding HEAD, `a4d4405`.
