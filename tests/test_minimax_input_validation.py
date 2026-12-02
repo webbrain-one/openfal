@@ -98,3 +98,31 @@ def test_minimax_rejects_wan_driving_alias_before_generation(runner, monkeypatch
     with pytest.raises(ValueError, match="driving_video_url requires Wan Animate"):
         runner.execute(endpoint, {"face_image_url":"identity.png", "driving_video_url":"motion.mp4"})
     assert not runner._real_minimax_runner.calls
+
+
+@pytest.mark.parametrize("options,expected", [
+    ({}, 2048),
+    ({"reference_image_short_edge": None}, 2048),
+    ({"reference_image_short_edge": 2048}, 2048),
+    ({"reference_image_short_edge": 1024}, 1024),
+])
+def test_ref2va_dispatches_reference_image_size(runner, tmp_path, options, expected):
+    portrait = tmp_path / "portrait.png"
+    Image.new("RGB", (32, 32)).save(portrait)
+    runner.execute("minimax/h3/reference-to-video", {"reference_image_urls": [str(portrait)], **options})
+
+    call, = runner._real_minimax_runner.calls
+    assert call["partition"] == "Ref2VA"
+    assert len(call["reference_images"]) == 1
+    # Omitting the keyword invokes RealMiniMaxH3Runner.generate_video's 2048 default.
+    assert call.get("reference_image_short_edge", 2048) == expected
+
+
+@pytest.mark.parametrize("endpoint,edge", [
+    ("minimax/h3/reference-to-video", 512),
+    ("minimax/h3/text-to-video", 2048),
+])
+def test_direct_runner_rejects_invalid_reference_size_before_inference(runner, endpoint, edge):
+    with pytest.raises(ValueError, match="reference_image_short_edge"):
+        runner.execute(endpoint, {"reference_image_short_edge": edge})
+    assert not runner._real_minimax_runner.calls

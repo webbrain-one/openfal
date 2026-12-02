@@ -262,6 +262,8 @@ Accepted dimensions, frame counts and durations depend on the backend and checkp
 
 MiniMax FL2VA accepts `start_image_url` (or `image_url`) and `end_image_url`, including a last-frame-only request. Use Ref2VA for `reference_image_urls` or face/identity references; FL2VA rejects those fields instead of ignoring them.
 
+On `minimax/h3/reference-to-video` and the other MiniMax Ref2VA routes, set `"reference_image_short_edge": 1024` to encode still references at a lower resolution. The default is `2048`. Output size and frame count follow the usual request fields. On an RTX 5090 with two reference images and a 73-frame clip, the 1024 setting lowered median generation time from 18 min 46 s to 2 min 15 s. Framing, motion and audio level can change at the same seed. [Benchmark and paired quality checks](benchmark/results/minimax_ref2va_reference_resolution.md)
+
 MiniMax recast, relighting and insertion routes use reference-conditioned generation. They are not deterministic face replacement or motion-preserving compositing tools.
 
 ## Hardware, memory and telemetry

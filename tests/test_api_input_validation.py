@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 
 from openfal.config import EngineConfig
 from openfal.server.app import create_app
+from openfal.server.schemas import MiniMaxH3Input
 
 
 @pytest.fixture
@@ -75,3 +76,52 @@ def test_valid_flat_and_wrapped_inputs_preserve_payload(client_and_submit, submi
         assert actual[key] == value
     assert actual["num_inference_steps"] is None
     assert "input" not in actual
+
+
+@pytest.mark.parametrize("route,wrapped", [
+    ("/fal-ai/minimax/h3/reference-to-video", False),
+    ("/queue/minimax/h3-max/reference-to-video", True),
+])
+@pytest.mark.parametrize("edge", [None, 1024, 2048], ids=["omitted", "1024", "2048"])
+def test_ref2va_submits_supported_reference_image_size(client_and_submit, route, wrapped, edge):
+    client, submit = client_and_submit
+    fields = {"reference_image_urls": ["portrait.png"]}
+    if edge is not None:
+        fields["reference_image_short_edge"] = edge
+    response = client.post(route, json={"input": fields} if wrapped else fields)
+
+    assert response.status_code == 200, response.text
+    submit.assert_called_once()
+    payload = submit.call_args.kwargs["payload"]
+    assert payload.get("reference_image_short_edge", 2048) == (2048 if edge is None else edge)
+
+
+@pytest.mark.parametrize("route", ["/minimax/h3/reference-to-video", "/qwen/image-2.1/text-to-image"])
+def test_reusing_generic_input_does_not_set_a_reference_size(client_and_submit, route):
+    client, submit = client_and_submit
+    response = client.post(route, json=MiniMaxH3Input(prompt="example").model_dump())
+    assert response.status_code == 200, response.text
+    assert "reference_image_short_edge" not in submit.call_args.kwargs["payload"]
+
+
+@pytest.mark.parametrize("prefix,wrapped", [("/", False), ("/queue/", True)])
+@pytest.mark.parametrize("endpoint,edge", [
+    ("minimax/h3/reference-to-video", 512),
+    ("minimax/h3/reference-to-video", "1024"),
+    ("minimax/h3/reference-to-video", 1024.0),
+    ("minimax/h3/text-to-video", 2048),
+    ("minimax/h3/text-to-image", 1024),
+    ("qwen/image-2.1/edit", 1024),
+    ("wan/v2.2/recast", 2048),
+])
+def test_invalid_reference_image_size_rejected_before_submission(
+    client_and_submit, prefix, wrapped, endpoint, edge,
+):
+    client, submit = client_and_submit
+    fields = {"reference_image_short_edge": edge}
+    response = client.post(prefix + endpoint, json={"input": fields} if wrapped else fields)
+
+    assert response.status_code == 422, response.text
+    expected_loc = ["body", "input", "reference_image_short_edge"] if wrapped else ["body", "reference_image_short_edge"]
+    assert response.json()["detail"][0]["loc"] == expected_loc
+    submit.assert_not_called()
