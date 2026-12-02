@@ -44,7 +44,8 @@ from openfal.runtime.quant import (
 )
 from openfal.runtime.attention import configure_qwen_prompt_attention, prefer_cudnn_sdpa
 from openfal.runtime.minimax_h3_memory import (
-    GIB, device_budget_bytes, module_bytes, plan_video_memory, vae_working_bytes, video_workload,
+    GIB, device_budget_bytes, encoder_working_bytes, module_bytes, plan_video_memory,
+    resident_blocks_for_stage, vae_working_bytes, video_workload,
 )
 from openfal.runtime.qwen_image_runner import convert_qwen3vl_text_encoder_state_dict
 
@@ -519,6 +520,7 @@ class RealMiniMaxH3Runner:
         self._tokenizer: Any = None
         self._processor: Any = None
         self._te_offloader: Optional[StrataBlockOffloadManager] = None
+        self._te_default_resident: Optional[int] = None
         self._cfg_dir: Optional[Path] = None
         self._img_cfg_dir: Optional[Path] = None
         self._active_paths: Dict[str, Optional[Path]] = {}
@@ -654,19 +656,14 @@ class RealMiniMaxH3Runner:
 
         te_layers = text_encoder.model.language_model.layers
         # Size Qwen3-VL-32B (~25.5 GB INT8) layer residency dynamically from available VRAM
-        te_resident = compute_resident_blocks(
+        self._te_default_resident = compute_resident_blocks(
             self.config, len(te_layers), estimated_model_vram_gb=25.5, headroom_gb=7.5
-        )
-        self._te_offloader = (
-            StrataBlockOffloadManager(te_layers, device=device, resident_vram_blocks=te_resident)
-            if te_resident < len(te_layers)
-            else None
         )
         self._text_encoder = text_encoder
         if on_log:
             on_log(
                 f"[MiniMax-H3 Qwen3-VL-32B] Loaded '{te_path.name}' "
-                f"({te_resident}/{len(te_layers)} layers Counter, all active weights verified)"
+                f"({len(te_layers)} decoder layers, all active weights verified)"
             )
 
     def _release_shared_qwen3vl(self, pipe: Any, device: torch.device) -> None:
@@ -680,6 +677,7 @@ class RealMiniMaxH3Runner:
         if self._text_encoder is not None:
             self._text_encoder.to("cpu")
             self._text_encoder = None
+        self._te_default_resident = None
         gc.collect()
         clear_device_cache(device)
 
@@ -1023,12 +1021,36 @@ class RealMiniMaxH3Runner:
         self._dit_on_gpu = False
         clear_device_cache(device)
 
+    def _stage_qwen_encoder(
+        self, encoder: Any, device: torch.device, resident: Optional[int], *, backbone_only: bool = False,
+    ) -> None:
+        if resident is not None:
+            layers = encoder.model.language_model.layers
+            current = self._te_offloader.resident_vram_blocks if self._te_offloader else len(layers)
+            if resident != current:
+                if self._te_offloader is not None:
+                    self._te_offloader.release_all_to_cpu()
+                self._te_offloader = (
+                    StrataBlockOffloadManager(layers, device=device, resident_vram_blocks=resident)
+                    if resident < len(layers) else None
+                )
+        if self._te_offloader is None:
+            (encoder.model if backbone_only else encoder).to(device)
+        else:
+            encoder.model.visual.to(device)
+            encoder.model.language_model.embed_tokens.to(device)
+            encoder.model.language_model.norm.to(device)
+            encoder.model.language_model.rotary_emb.to(device)
+            self._te_offloader.prepare()
+            self._te_offloader.attach_hooks()
+
     def _run_stage1_text_encoder(
         self,
         pipe: Any,
         state: Any,
         device: torch.device,
         on_log: Optional[Callable[[str], None]] = None,
+        video_dtype: Optional[torch.dtype] = None,
     ) -> Tuple[Any, Any]:
         sub_blocks = pipe.blocks.sub_blocks
         if getattr(pipe, "text_encoder", None) is None:
@@ -1047,22 +1069,43 @@ class RealMiniMaxH3Runner:
             )
 
         self.memory.begin_qwen3_vl_stage(cache_hit=False)
+        handle = None
         try:
-            if self._te_offloader is not None:
-                pipe.text_encoder.model.visual.to(device)
-                pipe.text_encoder.model.language_model.embed_tokens.to(device)
-                pipe.text_encoder.model.language_model.norm.to(device)
-                pipe.text_encoder.model.language_model.rotary_emb.to(device)
-                self._te_offloader.prepare()
-                self._te_offloader.attach_hooks()
+            if video_dtype is None:
+                self._stage_qwen_encoder(pipe.text_encoder, device, self._te_default_resident)
             else:
-                pipe.text_encoder.to(device)
+                # Diffusers builds the presentation inside the encoder block. At
+                # the backbone boundary the token IDs and post-processor pixel
+                # tensors are available, before any encoder weights are staged.
+                def stage_for_inputs(model, args, kwargs):
+                    tokens = kwargs["input_ids"].numel()
+                    patches = sum(
+                        kwargs[name].shape[0] for name in ("pixel_values", "pixel_values_videos")
+                        if kwargs.get(name) is not None
+                    )
+                    workspace = encoder_working_bytes(tokens, patches, video_dtype)
+                    sizes = [module_bytes(layer) for layer in model.language_model.layers]
+                    fixed = module_bytes(model) - sum(sizes)
+                    capacity = device_budget_bytes(device, self.config.profile.total_vram_gb)
+                    resident = resident_blocks_for_stage(sizes, fixed, capacity, workspace, device.type)
+                    self._stage_qwen_encoder(pipe.text_encoder, device, resident, backbone_only=True)
+                    if on_log:
+                        on_log(
+                            f"[MiniMax-H3 encoder memory estimate] {tokens} tokens, {patches} vision patches, "
+                            f"{capacity/GIB:.2f} GiB budget, {fixed/GIB:.2f} GiB fixed weights, "
+                            f"{workspace/GIB:.2f} GiB conditioning workspace, "
+                            f"{resident}/{len(sizes)} resident Qwen layers"
+                        )
+
+                handle = pipe.text_encoder.model.register_forward_pre_hook(stage_for_inputs, with_kwargs=True)
 
             if on_log:
                 on_log("[MiniMax-H3 Stage 1/3] Running Qwen3-VL-32B Layer-50 multimodal conditioning...")
             with prefer_cudnn_sdpa(device):
                 pipe, state = sub_blocks["text_encoder"](pipe, state)
         finally:
+            if handle is not None:
+                handle.remove()
             if device.type == "mps":
                 self._release_shared_qwen3vl(pipe, device)
             else:
@@ -1370,7 +1413,9 @@ class RealMiniMaxH3Runner:
         else:
             if self._dit_on_gpu:
                 self._evict_dit(getattr(pipe, tr_key, None), device)
-            pipe, state = self._run_stage1_text_encoder(pipe, state, device, on_log=on_log)
+            pipe, state = self._run_stage1_text_encoder(
+                pipe, state, device, on_log=on_log, video_dtype=compute_dtype if device.type in ("cuda", "mps") else None
+            )
             if cache_key:
                 pe_val = state.get("prompt_embeds")
                 tags_val = state.get("text_token_tags")

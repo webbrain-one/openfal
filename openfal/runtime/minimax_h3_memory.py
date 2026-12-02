@@ -62,6 +62,32 @@ def vae_working_bytes(pixels: int) -> int:
     return 3 * GIB + pixels * 3 * 4
 
 
+def encoder_working_bytes(tokens: int, vision_patches: int, dtype: torch.dtype) -> int:
+    # The 5090's pruned INT8 encoder reached 32 GiB allocated with 48 resident
+    # layers and 11,264 visual tokens. Allow workspace for the language prefill
+    # and visual features at their actual shapes (four unmerged patches per
+    # visual token), plus fixed kernel scratch and allocator headroom.
+    return 2 * GIB + dtype.itemsize * 1024 * (176 * tokens + 32 * vision_patches)
+
+
+def resident_blocks_for_stage(
+    block_sizes: Sequence[int], fixed_bytes: int, capacity: int, workspace: int, device_type: str,
+) -> int:
+    remaining = capacity - workspace - fixed_bytes
+    if sum(block_sizes) <= remaining:
+        return len(block_sizes)
+    # CUDA overlaps one active block with one prefetched block.
+    slots = 2 if device_type == "cuda" else 1
+    remaining -= slots * max(block_sizes, default=0)
+    resident = 0
+    for size in block_sizes:
+        if size > remaining:
+            break
+        remaining -= size
+        resident += 1
+    return resident
+
+
 @dataclass(frozen=True)
 class VideoMemoryPlan:
     resident_blocks: int
@@ -78,18 +104,9 @@ def plan_video_memory(
     # allocator peak grew by 5,005 MiB. Use 320 KiB per BF16 row as a planning
     # estimate, plus 4 GiB for fixed workspaces, and scale the row term for FP32.
     workspace = 4 * GIB + rows * (160 * 1024) * dtype.itemsize
-    model_size = sum(block_sizes) + fixed_bytes
-    if model_size + workspace <= capacity:
-        keep_warm = device_type == "cuda" and model_size + decode_bytes <= capacity
-        return VideoMemoryPlan(len(block_sizes), workspace, keep_warm)
-
-    # The CUDA streamer overlaps one active block with one prefetched block.
-    slots = 2 if device_type == "cuda" else 1
-    remaining = capacity - workspace - fixed_bytes - slots * max(block_sizes, default=0)
-    resident = 0
-    for size in block_sizes:
-        if size > remaining:
-            break
-        remaining -= size
-        resident += 1
-    return VideoMemoryPlan(resident, workspace, False)
+    resident = resident_blocks_for_stage(block_sizes, fixed_bytes, capacity, workspace, device_type)
+    keep_warm = (
+        resident == len(block_sizes) and device_type == "cuda"
+        and sum(block_sizes) + fixed_bytes + decode_bytes <= capacity
+    )
+    return VideoMemoryPlan(resident, workspace, keep_warm)

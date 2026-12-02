@@ -167,6 +167,7 @@ def main():
         "versions": {name: version(name) for name in ("torch", "diffusers", "transformers", "av")},
         "cuda_runtime": torch.version.cuda, "warmup_enabled": not args.no_warmup,
         "runner_sha256": digest(ROOT / "openfal/runtime/minimax_h3_runner.py"),
+        "memory_planner_sha256": digest(ROOT / "openfal/runtime/minimax_h3_memory.py"),
         "references": [{"file": p.name, "sha256": digest(p)} for p in REFERENCES],
         "checkpoints": {key: {"file": str(checkpoints[key]), "bytes": checkpoints[key].stat().st_size,
                              "mtime_ns": checkpoints[key].stat().st_mtime_ns} for key in required},

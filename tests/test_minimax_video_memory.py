@@ -81,6 +81,76 @@ def test_reproducible_ref2va_pair_selects_full_and_partial_residency():
     assert original.resident_blocks == 39 and not original.keep_warm
 
 
+def test_qwen_plan_tracks_language_prefill_and_unmerged_vision_patches():
+    mib = 1024**2
+    # 50 real decoder blocks and the pruned checkpoint's identity layer.
+    sizes = [465 * mib] * 50 + [0]
+    fixed = 2630 * mib  # BF16 token embeddings and the vision tower
+    capacity = 30 * memory.GIB
+
+    def resident(visual_tokens, dtype=torch.bfloat16, text_tokens=55):
+        space = memory.encoder_working_bytes(visual_tokens + text_tokens, 4 * visual_tokens, dtype)
+        return memory.resident_blocks_for_stage(sizes, fixed, capacity, space, "cuda")
+
+    assert resident(2816) == 51
+    assert resident(11264) == 39
+    assert resident(11264, torch.float32) < 39
+    assert resident(2816, text_tokens=20_000) < 51
+
+
+def test_video_encoder_replans_from_exact_processor_tensors_and_cleans_hooks(monkeypatch, tmp_path):
+    class Backbone(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.visual = nn.Linear(1, 1)
+            self.language_model = nn.Module()
+            self.language_model.layers = nn.ModuleList(nn.Linear(1, 1) for _ in range(8))
+            self.language_model.embed_tokens = nn.Identity()
+            self.language_model.rotary_emb = nn.Identity()
+            self.language_model.norm = nn.Identity()
+
+        def forward(self, **kwargs):
+            if kwargs.get("fail"):
+                raise RuntimeError("conditioning failure")
+            for layer in self.language_model.layers:
+                layer(torch.ones(1))
+
+    encoder = nn.Module()
+    encoder.model = Backbone()
+    encoder.lm_head = nn.Linear(1, 1)  # Video uses the backbone without the output head.
+    runner = h3.RealMiniMaxH3Runner(EngineConfig(weights_dir=tmp_path), Mock())
+    runner._te_default_resident = 3
+    def encode(pipe, state):
+        pipe.text_encoder.model(**state)
+        return pipe, state
+
+    pipe = SimpleNamespace(text_encoder=encoder, blocks=SimpleNamespace(sub_blocks={"text_encoder": encode}))
+    # Scale each tiny linear to one GiB, including the fixed vision tower.
+    monkeypatch.setattr(h3, "module_bytes", lambda module: memory.module_bytes(module) * memory.GIB // 8)
+    monkeypatch.setattr(h3, "device_budget_bytes", lambda *_: 13 * memory.GIB)
+    monkeypatch.setattr(h3, "clear_device_cache", lambda *_: None)
+    device = torch.device("cpu")
+    log = []
+    inputs = dict(
+        input_ids=torch.empty(1, 10_055), pixel_values=torch.empty(30_000, 1),
+        pixel_values_videos=torch.empty(10_000, 1),
+    )
+    with pytest.raises(RuntimeError, match="conditioning failure"):
+        runner._run_stage1_text_encoder(pipe, dict(inputs, fail=True), device, log.append, video_dtype=torch.bfloat16)
+    old = runner._te_offloader
+    assert old is not None and 0 < old.resident_vram_blocks < 8
+    assert any("10055 tokens, 40000 vision patches" in msg and "1.00 GiB fixed weights" in msg for msg in log)
+    assert not old._handles and not encoder.model._forward_pre_hooks
+    runner._run_stage1_text_encoder(pipe, inputs, device, video_dtype=torch.bfloat16)
+    assert runner._te_offloader is old
+    runner._run_stage1_text_encoder(pipe, {"input_ids": torch.empty(1, 24)}, device, video_dtype=torch.bfloat16)
+    assert runner._te_offloader is None
+    # The next image call returns to its original profile-based layer count.
+    runner._run_stage1_text_encoder(pipe, {}, device)
+    assert runner._te_offloader.resident_vram_blocks == 3
+    assert not any(layer._forward_hooks or layer._forward_pre_hooks for layer in encoder.model.language_model.layers)
+
+
 @pytest.mark.parametrize("free_gib,keep_warm", [(2, False), (8, True)])
 def test_cached_keyframe_checks_space_before_moving_vae(monkeypatch, tmp_path, free_gib, keep_warm):
     class CheckedVaeTransfer(Exception):
