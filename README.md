@@ -205,7 +205,7 @@ openfal serve --image-backend ncnn-vulkan
 
 Use `GET /v1/models/status` to check `vulkan_image_routes` for the executable and assets required by each route. The separate `components` catalog describes the PyTorch installer. A successful Vulkan request returns `strata_engine.mode = "real_ncnn_vulkan"` and `strata_engine.vulkan_gpu`. Reference uploads, queue polling, PNG file URLs and inline responses use the usual HTTP API.
 
-Both Vulkan engines accept up to ten ordered reference images. Explicit seeds are unsigned, up to 32 bits for Qwen and 64 bits for H3. Each image in a batch advances the seed by one. With caching enabled, H3-Image can store up to 512 MiB of derived prompt and reference features under `<model-dir>/.cache/h3image-exact`.
+Both Vulkan engines accept up to ten ordered reference images. Qwen accepts transparent PNG references for editing and can produce RGBA images. Explicit seeds are unsigned, up to 32 bits for Qwen and 64 bits for H3. Each image in a batch advances the seed by one. With caching enabled, H3-Image can store up to 512 MiB of derived prompt and reference features under `<model-dir>/.cache/h3image-exact`.
 
 ## Call the API
 

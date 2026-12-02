@@ -99,6 +99,47 @@ def test_missing_native_installation_fails_without_fallback(vulkan_app, tmp_path
     assert not list(vulkan_app.state.config.output_dir.glob("*.png"))
 
 
+@pytest.mark.parametrize("endpoint,expected_mode", [
+    ("qwen/image-2.1/edit", "RGBA"),
+    ("minimax/h3/image-to-image", "RGB"),
+])
+def test_uploaded_and_palette_references_reach_native_edit_encoder(
+    vulkan_app, monkeypatch, endpoint, expected_mode,
+):
+    transparent = Image.new("RGBA", (2, 1), (10, 20, 30, 0))
+    transparent.putpixel((1, 0), (10, 20, 30, 127))
+    source = io.BytesIO()
+    transparent.save(source, "PNG")
+    indexed = Image.new("P", (2, 1))
+    indexed.putpalette([10, 20, 30, 10, 20, 30] + [0] * (768 - 6))
+    indexed.putdata([0, 1])
+    palette_png = io.BytesIO()
+    indexed.save(palette_png, "PNG", transparency=0)
+    data_uri = "data:image/png;base64," + base64.b64encode(palette_png.getvalue()).decode()
+
+    monkeypatch.setattr(NcnnImageRunner, "check_ready", Mock())
+
+    def generate(self, *, reference_images, output_path, **kwargs):
+        assert len(reference_images) == 2
+        for ref, second_alpha in zip(reference_images, (127, 255)):
+            assert ref.mode == expected_mode
+            if expected_mode == "RGBA":
+                assert ref.getpixel((0, 0)) == (10, 20, 30, 0)
+                assert ref.getpixel((1, 0)) == (10, 20, 30, second_alpha)
+            else:
+                assert ref.tobytes() == transparent.convert("RGB").tobytes()
+        output = Image.new("RGB", (32, 32))
+        output.save(output_path)
+        return output
+
+    monkeypatch.setattr(NcnnImageRunner, "generate", generate)
+    with TestClient(vulkan_app) as client:
+        upload = client.post("/v1/storage/upload", content=source.getvalue(), headers={"Content-Type": "image/png"})
+        upload.raise_for_status()
+        response = client.post("/" + endpoint, json={"reference_image_urls": [upload.json()["url"], data_uri]})
+    assert response.status_code == 200, response.text
+
+
 @pytest.mark.parametrize("endpoint,options", [
     ("minimax/h3/text-to-image", {"num_inference_steps": 7}),
     ("minimax/h3/text-to-image", {"guidance_scale": 0}),

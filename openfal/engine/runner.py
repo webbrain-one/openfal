@@ -113,12 +113,13 @@ class OpenFalRunner:
                 self._real_minimax_runner.evict()
         self._active_real_family = next_family
 
-    def _load_reference_images(self, urls: List[str], limit: int) -> list:
+    def _load_reference_images(self, urls: List[str], limit: int, *, preserve_alpha: bool = False) -> list:
         if len(urls) > limit:
             raise ValueError(f"This endpoint supports at most {limit} reference images")
         images = []
+        options = {"preserve_alpha": True} if preserve_alpha else {}
         for index, url in enumerate(urls, 1):
-            loaded = self.face_conditioner.load_image_from_url_or_path(url)
+            loaded = self.face_conditioner.load_image_from_url_or_path(url, **options)
             if loaded is None:
                 raise ValueError(f"Could not load reference image {index}; check its URL or uploaded file")
             images.append(loaded)
@@ -247,7 +248,10 @@ class OpenFalRunner:
                 self._evict_other_backends("qwen_image_21")
                 generate = self._real_qwen_runner.generate
 
-            ref_pil = self._load_reference_images(ref_images, ref_limit)
+            # Qwen's native edit VAE conditions on all four channels.
+            ref_pil = self._load_reference_images(
+                ref_images, ref_limit, preserve_alpha=use_vulkan and partition == "Qwen-Image-2.1",
+            )
             num_images = max(1, min(4, int(payload.get("num_images") or 1)))
             images_out = []
             with ExitStack() as rollback:
