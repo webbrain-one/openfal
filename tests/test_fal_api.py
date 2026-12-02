@@ -27,6 +27,27 @@ def _make_client(tmp_path: Path) -> TestClient:
     return TestClient(app)
 
 
+def test_vulkan_status_checks_each_routes_assets(tmp_path, monkeypatch):
+    from openfal.runtime.ncnn_image_runner import NcnnImageRunner
+
+    def check_ready(runtime, *, editing):
+        if runtime.family == "h3image":
+            raise RuntimeError("Missing H3 executable")
+        if editing:
+            raise RuntimeError("Missing Qwen vision encoder")
+
+    monkeypatch.setenv("OPENFAL_IMAGE_BACKEND", "ncnn-vulkan")
+    monkeypatch.setattr(NcnnImageRunner, "check_ready", check_ready)
+    status = _make_client(tmp_path).get("/v1/models/status").json()
+    routes = status["vulkan_image_routes"]
+    assert routes["qwen/image-2.1/text-to-image"] == {"installed": True, "reason": None}
+    assert routes["qwen/image-2.1/edit"] == {"installed": False, "reason": "Missing Qwen vision encoder"}
+    assert routes["minimax/h3/text-to-image"]["reason"] == "Missing H3 executable"
+    assert routes["minimax/h3/image-to-image"]["installed"] is False
+    assert len(routes) == 4
+    assert not any(c["installed"] for c in status["components"] if c["component_id"] == "qwen_image_21")
+
+
 def test_model_downloader_and_strata_shard_packer(tmp_path: Path) -> None:
     client = _make_client(tmp_path)
 
@@ -35,6 +56,7 @@ def test_model_downloader_and_strata_shard_packer(tmp_path: Path) -> None:
     assert "recommended_profile_id" in hw_resp.json()
 
     st0 = client.get("/v1/models/status").json()
+    assert "vulkan_image_routes" not in st0
     assert len(st0["components"]) == len(MODEL_COMPONENTS)
 
     # Pack 50-block Strata safetensors shards for Ref2VA (Video Face Swap partition)

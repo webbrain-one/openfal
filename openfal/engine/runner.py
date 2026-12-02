@@ -24,9 +24,10 @@ import random
 import threading
 import time
 import uuid
+from contextlib import ExitStack
 from typing import Any, Callable, Dict, List, Optional
 
-from openfal.config import EngineConfig, validate_reference_image_short_edge
+from openfal.config import EngineConfig, ImageBackend, use_synthetic_fallback, validate_reference_image_short_edge
 from openfal.engine.downloader import StrataModelManager
 from openfal.engine.memory_hierarchy import StrataMemoryHierarchy
 from openfal.engine.text_cache import TextEncoderCache
@@ -65,11 +66,15 @@ class OpenFalRunner:
 
     def evict(self) -> None:
         """Release real GPU allocations as well as the telemetry state."""
-        for runtime in (self._real_qwen_runner, self._real_wan_animate_runner, self._real_wan_runner, self._real_minimax_runner):
+        runtimes = (self._real_qwen_runner, self._real_wan_animate_runner, self._real_wan_runner, self._real_minimax_runner)
+        for runtime in runtimes:
             if runtime is not None:
                 runtime.evict()
         self._active_real_family = None
         self._active_real_partition = None
+        if all(runtime is None for runtime in runtimes):
+            return
+        del runtimes
 
         from openfal.runtime.common import clear_device_cache, resolve_compute_device_and_dtype
 
@@ -119,6 +124,56 @@ class OpenFalRunner:
             images.append(loaded)
         return images
 
+    def _ncnn_image_runner(self, partition: str):
+        from openfal.runtime.ncnn_image_runner import NcnnImageRunner
+
+        if partition == "H3-Image":
+            family = "h3image"
+            executable = self.config.h3image_ncnn_executable
+            model_dir = self.config.h3image_ncnn_model_dir
+        elif partition == "Qwen-Image-2.1":
+            family = "qwenimage21-turbo"
+            executable = self.config.qwenimage_ncnn_executable
+            model_dir = self.config.qwenimage_ncnn_model_dir
+        else:
+            raise ValueError(f"Unsupported Vulkan image partition: {partition}")
+        return NcnnImageRunner(
+            family, executable, model_dir or self.config.weights_dir / "ncnn" / family,
+            gpu_id=self.config.image_vulkan_gpu, enable_cache=self.config.enable_text_encoder_cache,
+        )
+
+    @staticmethod
+    def _reference_image_urls(payload: Dict[str, Any]) -> List[str]:
+        refs = list(payload.get("reference_image_urls") or [])
+        for key in ("start_image_url", "image_url", "face_image_url", "source_face_url", "end_image_url"):
+            url = payload.get(key)
+            if url and url not in refs:
+                refs.append(url)
+        return refs
+
+    def validate_image_backend_request(self, endpoint_id: str, payload: Dict[str, Any]) -> None:
+        family, partition = self.resolve_backend_and_partition(endpoint_id)
+        if partition not in ("H3-Image", "Qwen-Image-2.1") or self.config.image_backend != ImageBackend.NCNN_VULKAN:
+            return
+        runtime = self._ncnn_image_runner(partition)
+        refs = self._reference_image_urls(payload)
+        if endpoint_id.endswith(("/edit", "/image-to-image")) and not refs:
+            raise ValueError("This image edit endpoint requires an input image")
+        if any(payload.get(key) for key in (
+            "reference_video_urls", "reference_audio_urls", "video_url", "target_video_url", "driving_video_url",
+        )):
+            raise ValueError("The Vulkan image backend accepts only still image references")
+        steps, guidance = self.resolve_backend_defaults(family, partition)
+        runtime.validate_options(
+            num_steps=steps if payload.get("num_inference_steps") is None else payload["num_inference_steps"],
+            guidance_scale=guidance if payload.get("guidance_scale") is None else payload["guidance_scale"],
+            negative_prompt=payload.get("negative_prompt"), reference_count=len(refs),
+        )
+        if payload.get("seed") is not None:
+            seed = payload["seed"]
+            runtime.validate_seed(seed)
+            runtime.validate_seed(seed + max(1, min(4, int(payload.get("num_images") or 1))) - 1)
+
     def _try_execute_real(
         self,
         backend_family: str,
@@ -139,75 +194,111 @@ class OpenFalRunner:
         on_log: Optional[Callable[[str], None]],
         t0: float,
     ) -> Optional[Dict[str, Any]]:
-        from openfal.runtime.common import use_synthetic_fallback
-
-        if use_synthetic_fallback():
-            return None
-
-        self._prepare_real_partition(partition)
+        is_image = partition in ("Qwen-Image-2.1", "H3-Image")
+        use_vulkan = is_image and self.config.image_backend == ImageBackend.NCNN_VULKAN
+        if not use_vulkan:
+            if use_synthetic_fallback():
+                return None
+            self._prepare_real_partition(partition)
 
         short_id = uuid.uuid4().hex[:10]
         base_url_clean = base_url.rstrip("/")
 
-        if backend_family == "qwen_image_21":
-            from openfal.runtime.qwen_image_runner import RealQwenImage21Runner
+        if backend_family == "minimax_h3" and not use_vulkan:
+            from openfal.runtime.minimax_h3_runner import RealMiniMaxH3Runner
 
-            if self._real_qwen_runner is None:
-                self._real_qwen_runner = RealQwenImage21Runner(self.config, self.memory)
-            if not self._real_qwen_runner.has_weights():
+            if self._real_minimax_runner is None:
+                self._real_minimax_runner = RealMiniMaxH3Runner(self.config, self.memory)
+            if not self._real_minimax_runner.has_weights_for(partition):
                 return None
+            self._evict_other_backends("minimax_h3")
 
-            self._evict_other_backends("qwen_image_21")
-            ref_pil = self._load_reference_images(ref_images, 10)
+        if is_image:
+            options = {
+                "num_steps": num_steps, "guidance_scale": guidance_scale,
+                "negative_prompt": payload.get("negative_prompt"),
+            }
+            ref_limit = 10
+            if use_vulkan:
+                runtime = self._ncnn_image_runner(partition)
+                runtime.check_ready(editing=bool(ref_images))
+                if self._active_real_family is not None:
+                    self.evict()
+                if self.memory.sleeping:
+                    self.memory.wake()
+                self.memory.switch_partition(partition)
+                generate = runtime.generate
+                # Match each existing image endpoint's canvas alignment.
+                if partition == "H3-Image":
+                    width, height = max(256, round(width / 32) * 32), max(256, round(height / 32) * 32)
+                else:
+                    width, height = max(256, width // 32 * 32), max(256, height // 32 * 32)
+            elif partition == "H3-Image":
+                generate = self._real_minimax_runner.generate_image
+                options = {}
+                ref_limit = 16
+            else:
+                from openfal.runtime.qwen_image_runner import RealQwenImage21Runner
 
+                if self._real_qwen_runner is None:
+                    self._real_qwen_runner = RealQwenImage21Runner(self.config, self.memory)
+                if not self._real_qwen_runner.has_weights():
+                    return None
+                self._evict_other_backends("qwen_image_21")
+                generate = self._real_qwen_runner.generate
+
+            ref_pil = self._load_reference_images(ref_images, ref_limit)
             num_images = max(1, min(4, int(payload.get("num_images") or 1)))
             images_out = []
-            for idx in range(num_images):
-                fname = f"openfal_img_{short_id}_{idx}.png"
-                out_path = self.config.output_dir / fname
-                img = self._real_qwen_runner.generate(
-                    prompt=prompt,
-                    width=width,
-                    height=height,
-                    num_steps=num_steps,
-                    seed=seed + idx,
-                    guidance_scale=guidance_scale,
-                    negative_prompt=payload.get("negative_prompt"),
-                    reference_images=ref_pil or None,
-                    output_path=out_path,
-                    on_log=on_log if idx == 0 else None,
-                )
-                file_bytes = out_path.read_bytes()
-                url_val = (
-                    "data:image/png;base64," + base64.b64encode(file_bytes).decode("ascii")
-                    if sync_mode
-                    else f"{base_url_clean}/files/{fname}"
-                )
-                images_out.append(
-                    {
-                        "url": url_val,
-                        "file_name": fname,
-                        "file_size": len(file_bytes),
-                        "content_type": "image/png",
-                        "width": img.size[0],
-                        "height": img.size[1],
-                    }
-                )
+            with ExitStack() as rollback:
+                for idx in range(num_images):
+                    fname = f"openfal_img_{short_id}_{idx}.png"
+                    out_path = self.config.output_dir / fname
+                    rollback.callback(out_path.unlink, missing_ok=True)
+                    img = generate(
+                        prompt=prompt,
+                        width=width,
+                        height=height,
+                        seed=seed + idx,
+                        reference_images=ref_pil or None,
+                        output_path=out_path,
+                        on_log=on_log if idx == 0 else None,
+                        **options,
+                    )
+                    file_bytes = out_path.read_bytes()
+                    url_val = (
+                        "data:image/png;base64," + base64.b64encode(file_bytes).decode("ascii")
+                        if sync_mode
+                        else f"{base_url_clean}/files/{fname}"
+                    )
+                    images_out.append(
+                        {
+                            "url": url_val,
+                            "file_name": fname,
+                            "file_size": len(file_bytes),
+                            "content_type": "image/png",
+                            "width": img.size[0],
+                            "height": img.size[1],
+                        }
+                    )
+                rollback.pop_all()
+            if use_vulkan:
+                self.memory.finish_generation()
             elapsed = round(time.perf_counter() - t0, 3)
+            engine_info = {"backend": backend_family, "partition": partition, "profile_id": self.config.profile_id}
+            if use_vulkan:
+                engine_info.update(mode="real_ncnn_vulkan", vulkan_gpu=self.config.image_vulkan_gpu)
+            else:
+                profile = self.config.profile
+                engine_info.update(mode="real_pytorch", vram_counter_blocks=profile.resident_vram_blocks,
+                                   ram_pantry_blocks=profile.total_dit_blocks - profile.resident_vram_blocks)
             return {
                 "images": images_out,
                 "seed": seed,
                 "prompt": prompt,
                 "timings": {"inference": elapsed},
                 "has_nsfw_concepts": [False] * len(images_out),
-                "strata_engine": {
-                    "backend": backend_family,
-                    "partition": partition,
-                    "mode": "real_pytorch",
-                    "profile_id": self.config.profile_id,
-                    "vram_counter_blocks": self.config.profile.resident_vram_blocks,
-                    "ram_pantry_blocks": self.config.profile.total_dit_blocks - self.config.profile.resident_vram_blocks,
-                },
+                "strata_engine": engine_info,
             }
 
         if backend_family == "wan22_moe":
@@ -317,64 +408,7 @@ class OpenFalRunner:
             }
 
         if backend_family == "minimax_h3":
-            from openfal.runtime.minimax_h3_runner import RealMiniMaxH3Runner
-
-            if self._real_minimax_runner is None:
-                self._real_minimax_runner = RealMiniMaxH3Runner(self.config, self.memory)
-            if not self._real_minimax_runner.has_weights_for(partition):
-                return None
-
-            self._evict_other_backends("minimax_h3")
-            ref_pil = self._load_reference_images(ref_images, 16 if partition == "H3-Image" else 9)
-
-            if partition == "H3-Image":
-                num_images = max(1, min(4, int(payload.get("num_images") or 1)))
-                images_out = []
-                for idx in range(num_images):
-                    fname = f"openfal_img_{short_id}_{idx}.png"
-                    out_path = self.config.output_dir / fname
-                    img = self._real_minimax_runner.generate_image(
-                        prompt=prompt,
-                        width=width,
-                        height=height,
-                        seed=seed + idx,
-                        reference_images=ref_pil or None,
-                        output_path=out_path,
-                        on_log=on_log if idx == 0 else None,
-                    )
-                    file_bytes = out_path.read_bytes()
-                    url_val = (
-                        "data:image/png;base64," + base64.b64encode(file_bytes).decode("ascii")
-                        if sync_mode
-                        else f"{base_url_clean}/files/{fname}"
-                    )
-                    images_out.append(
-                        {
-                            "url": url_val,
-                            "file_name": fname,
-                            "file_size": len(file_bytes),
-                            "content_type": "image/png",
-                            "width": img.size[0],
-                            "height": img.size[1],
-                        }
-                    )
-                elapsed = round(time.perf_counter() - t0, 3)
-                return {
-                    "images": images_out,
-                    "seed": seed,
-                    "prompt": prompt,
-                    "timings": {"inference": elapsed},
-                    "has_nsfw_concepts": [False] * len(images_out),
-                    "strata_engine": {
-                        "backend": backend_family,
-                        "partition": partition,
-                        "mode": "real_pytorch",
-                        "profile_id": self.config.profile_id,
-                        "vram_counter_blocks": self.config.profile.resident_vram_blocks,
-                        "ram_pantry_blocks": self.config.profile.total_dit_blocks - self.config.profile.resident_vram_blocks,
-                    },
-                }
-
+            ref_pil = self._load_reference_images(ref_images, 9)
             start_url = payload.get("start_image_url") or payload.get("image_url")
             end_url = payload.get("end_image_url")
             decoded_images = dict(zip(ref_images, ref_pil))
@@ -496,6 +530,7 @@ class OpenFalRunner:
         base_url: str = "http://localhost:8000",
         on_log: Optional[Callable[[str], None]] = None,
     ) -> Dict[str, Any]:
+        self.validate_image_backend_request(endpoint_id, payload)
         if "reference_image_short_edge" in payload:
             validate_reference_image_short_edge(
                 payload["reference_image_short_edge"], self.resolve_partition_for_endpoint(endpoint_id)
@@ -548,11 +583,7 @@ class OpenFalRunner:
         sync_mode: bool = bool(payload.get("sync_mode", False))
         seed: int = int(payload.get("seed") if payload.get("seed") is not None else random.randint(1, 2_147_483_647))
 
-        ref_images: List[str] = list(payload.get("reference_image_urls") or [])
-        for single_key in ("start_image_url", "image_url", "face_image_url", "source_face_url", "end_image_url"):
-            val = payload.get(single_key)
-            if val and val not in ref_images:
-                ref_images.append(val)
+        ref_images = self._reference_image_urls(payload)
 
         ref_videos: List[str] = list(payload.get("reference_video_urls") or [])
         for vkey in ("video_url", "target_video_url", "driving_video_url"):
@@ -562,9 +593,7 @@ class OpenFalRunner:
         ref_audios: List[str] = list(payload.get("reference_audio_urls") or [])
         all_refs = ref_images + ref_videos + ref_audios
 
-        from openfal.runtime.common import use_synthetic_fallback
-
-        if not use_synthetic_fallback():
+        if not use_synthetic_fallback() or (is_image and self.config.image_backend == ImageBackend.NCNN_VULKAN):
             if payload.get("driving_video_url") and partition != "Wan2.2-Animate-14B":
                 raise ValueError("driving_video_url requires Wan Animate; use video_url for MiniMax reference video")
             if partition == "Wan2.2-Animate-14B":

@@ -13,7 +13,7 @@ from pathlib import Path
 
 import uvicorn
 
-from openfal.config import HARDWARE_PROFILES, get_default_config
+from openfal.config import HARDWARE_PROFILES, ImageBackend, get_default_config
 from openfal.engine.downloader import (
     COMPONENT_BUNDLES,
     MODEL_COMPONENTS,
@@ -35,7 +35,7 @@ def cmd_serve(args: argparse.Namespace) -> None:
         if hw_info.get("recommended_cuda_visible_devices") and not os.environ.get("CUDA_VISIBLE_DEVICES"):
             os.environ["CUDA_VISIBLE_DEVICES"] = hw_info["recommended_cuda_visible_devices"]
 
-    cfg = get_default_config(profile_id=selected_profile)
+    cfg = get_default_config(profile_id=selected_profile, image_backend=getattr(args, "image_backend", None))
     cfg.host = args.host
     cfg.port = args.port
     if getattr(args, "api_key", None) is not None:
@@ -419,6 +419,8 @@ def main() -> None:
         help="Hardware memory profile (default: auto-detect compute GPUs)",
     )
     p_serve.add_argument("--weights-dir", default=None, help="Path to local weights directory")
+    p_serve.add_argument("--image-backend", choices=[backend.value for backend in ImageBackend],
+                         help="Image inference backend (default: OPENFAL_IMAGE_BACKEND or pytorch)")
     p_serve.set_defaults(func=cmd_serve)
 
     p_info = sub.add_parser("info", help="Show estimated memory profile telemetry")

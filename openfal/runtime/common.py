@@ -9,7 +9,6 @@ Shared utilities for real PyTorch inference runners:
 from __future__ import annotations
 
 import importlib
-import os
 from functools import lru_cache
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
@@ -17,7 +16,7 @@ from typing import Callable, Dict, Iterable, List, Optional, Tuple
 import torch
 from safetensors.torch import load_file as safetensors_load_file
 
-from openfal.config import EngineConfig
+from openfal.config import EngineConfig, use_synthetic_fallback
 from openfal.model_assets import HF_CONFIGS, unsupported_checkpoint_format
 
 
@@ -270,11 +269,6 @@ def plan_resident_budget(
         residents.append(resident)
         remaining_gb -= resident * est_gb / max(1, total_blocks)
     return residents
-
-
-def use_synthetic_fallback() -> bool:
-    """Explicit opt-in override for synthetic test rendering even if weights exist."""
-    return os.environ.get("OPENFAL_SYNTHETIC_FALLBACK", "0") == "1"
 
 
 def save_audio_wav(wav_path: Path, waveform: "Any", sample_rate: int = 32000) -> None:

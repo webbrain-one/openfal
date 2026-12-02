@@ -1850,7 +1850,7 @@
         for (const m of models) {
           const opt = document.createElement("option");
           opt.value = m.endpoint;
-          const status = modelStatusMap[m.component];
+          const status = modelStatusMap[m.endpoint] || modelStatusMap[m.component];
           const suffix = status ? (status.installed ? " (Ready)" : " (Weights missing)") : "";
           opt.textContent = `${m.name}${suffix}`;
           sel.appendChild(opt);
@@ -1947,7 +1947,8 @@
       const badge = document.getElementById("simpleModelStatusBadge");
       const meta = getSimpleModelMeta();
       if (!badge || !meta) return;
-      const st = modelStatusMap[meta.component];
+      const st = modelStatusMap[meta.endpoint] || modelStatusMap[meta.component];
+      badge.title = st?.reason || "";
       if (!st) {
         badge.className = "pill";
         badge.textContent = "Checking...";
@@ -1974,7 +1975,7 @@
           nextMap[c.component_id] = c;
           if (c.installed) readyCount++;
         }
-        modelStatusMap = nextMap;
+        modelStatusMap = Object.assign(nextMap, data.vulkan_image_routes);
         const hwPill = document.getElementById("simpleHwPill");
         if (hwPill && components.length) {
           hwPill.style.display = "inline-block";
@@ -1985,7 +1986,7 @@
         if (sel && sel.options) {
           const models = SIMPLE_MODELS[simpleState.task] || [];
           for (let i = 0; i < models.length && i < sel.options.length; i++) {
-            const st = modelStatusMap[models[i].component];
+            const st = modelStatusMap[models[i].endpoint] || modelStatusMap[models[i].component];
             const suffix = st ? (st.installed ? " (Ready)" : " (Weights missing)") : "";
             sel.options[i].textContent = `${models[i].name}${suffix}`;
           }
