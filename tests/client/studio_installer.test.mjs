@@ -44,7 +44,7 @@ test("Studio shows readiness for the selected Vulkan image route", async () => {
   assert.match(elements.simpleModelStatusBadge.textContent, /Ready/);
   vm.runInContext('simpleState.task = "i2i"; simpleState.modelEndpoint = "qwen/image-2.1/edit";', context);
   context.updateSimpleModelStatusBadge();
-  assert.match(elements.simpleModelStatusBadge.textContent, /missing/);
+  assert.match(elements.simpleModelStatusBadge.textContent, /Setup incomplete/);
   assert.equal(elements.simpleModelStatusBadge.title, "Missing vision encoder");
 });
 

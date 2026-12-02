@@ -103,6 +103,7 @@ def test_missing_native_installation_fails_without_fallback(vulkan_app, tmp_path
     ("minimax/h3/text-to-image", {"num_inference_steps": 7}),
     ("minimax/h3/text-to-image", {"guidance_scale": 0}),
     ("minimax/h3/text-to-image", {"negative_prompt": "noise"}),
+    ("qwen-image-2.1/turbo", {"negative_prompt": ["noise"]}),
     ("minimax/h3/text-to-image", {"seed": 2**64}),
     ("qwen-image-2.1/turbo", {"seed": -1}),
     ("qwen-image-2.1/turbo", {"seed": 2**32 - 1, "num_images": 2}),

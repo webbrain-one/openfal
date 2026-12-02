@@ -46,6 +46,8 @@ class NcnnImageRunner:
     ) -> None:
         if not 0 <= reference_count <= 10:
             raise ValueError("NCNN supports at most 10 reference images")
+        if negative_prompt is not None and not isinstance(negative_prompt, str):
+            raise ValueError("NCNN negative_prompt must be text")
         if self.family == "h3image":
             if num_steps != 6 or guidance_scale != 1.0 or negative_prompt:
                 raise ValueError("H3-Image Vulkan uses six PDD steps, guidance_scale=1 and no negative prompt")
