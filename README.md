@@ -207,6 +207,10 @@ Use `GET /v1/models/status` to check `vulkan_image_routes` for the executable an
 
 Both Vulkan engines accept up to ten ordered reference images. Qwen accepts transparent PNG references for editing and can produce RGBA images. Explicit seeds are unsigned, up to 32 bits for Qwen and 64 bits for H3. Each image in a batch advances the seed by one. With caching enabled, H3-Image can store up to 512 MiB of derived prompt and reference features under `<model-dir>/.cache/h3image-exact`.
 
+**Windows hardware validation.** On an RTX 5090, Qwen Turbo generated a 512×512 image through the HTTP API in 83.5 s. A queued edit of the uploaded PNG completed in 82.1 s. With eight steps and seed 42 it changed a red teapot to blue and retained the handle, spout and framing. Both PNGs had an alpha channel, but the requested transparent background remained almost opaque. These single-request times include subprocess startup and model loading.
+
+On a Radeon Pro WX 5100 with Windows driver `30.0.13018.2`, the same verified Qwen assets reached the transformer's low-VRAM loading path at 256×256, then Vulkan returned `VK_ERROR_DEVICE_LOST`. H3-Image validation covered the release executable, arguments and API integration. End-to-end generation on the local test host remains unverified because its prepared weights exceeded the space available on the workspace drive.
+
 ## Call the API
 
 For a client on another machine, replace `127.0.0.1` with the server's LAN address and allow the selected port through the server firewall. `localhost` on a Mac refers to the Mac, not the Windows server.
