@@ -302,3 +302,39 @@ def test_vocoder_conversion_renames_dac_decoder_layers():
 
     with pytest.raises(ValueError, match="unmapped Flow-VAE decoder checkpoint key"):
         convert_minimax_music3_vocoder_state_dict({"decoder.whatever": torch.ones(1)})
+
+
+def test_music_api_serves_wav_and_rejects_ref2va_reference_edge(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from openfal.config import EngineConfig
+    from openfal.server.app import create_app
+
+    monkeypatch.setenv("OPENFAL_SYNTHETIC_FALLBACK", "1")
+    cfg = EngineConfig(
+        profile_id="dual_5060ti_32gb",
+        weights_dir=tmp_path / "weights",
+        output_dir=tmp_path / "outputs",
+        cache_dir=tmp_path / "cache",
+    )
+    client = TestClient(create_app(cfg))
+
+    bad = client.post(
+        "/minimax/music3/text-to-music",
+        json={"prompt": "acoustic pop", "lyrics": "[Verse]\nhi", "reference_image_short_edge": 1024},
+    )
+    assert bad.status_code == 422
+
+    resp = client.post(
+        "/minimax/music3/text-to-music",
+        json={"prompt": "acoustic pop", "lyrics": "[Verse]\nhello world", "duration": 1.0, "seed": 7},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["audio"]["content_type"] == "audio/wav"
+    assert body["audio"]["sample_rate"] == 44100
+    assert body["audio"]["channels"] == 2
+    wav_resp = client.get(f"/files/{body['audio']['file_name']}")
+    assert wav_resp.status_code == 200
+    assert wav_resp.headers["content-type"].startswith("audio/wav")
+    assert wav_resp.content[:4] == b"RIFF"

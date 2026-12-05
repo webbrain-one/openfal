@@ -12,7 +12,19 @@ import os
 from dataclasses import dataclass, field, asdict
 from enum import Enum
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Literal, Optional, get_args
+
+
+ReferenceImageShortEdge = Literal[1024, 2048]
+
+
+def validate_reference_image_short_edge(value: object, partition: str) -> None:
+    if value is None:
+        return
+    if partition != "Ref2VA":
+        raise ValueError("reference_image_short_edge is supported only on MiniMax H3 Ref2VA endpoints")
+    if type(value) is not int or value not in get_args(ReferenceImageShortEdge):
+        raise ValueError("reference_image_short_edge must be 1024 or 2048")
 
 
 class QuantizationMode(str, Enum):
@@ -406,6 +418,16 @@ HARDWARE_PROFILES: Dict[str, HardwareProfile] = {
 }
 
 
+def use_synthetic_fallback() -> bool:
+    """Explicit opt-in for synthetic rendering on the PyTorch routes."""
+    return os.environ.get("OPENFAL_SYNTHETIC_FALLBACK", "0") == "1"
+
+
+class ImageBackend(str, Enum):
+    PYTORCH = "pytorch"
+    NCNN_VULKAN = "ncnn-vulkan"
+
+
 @dataclass
 class EngineConfig:
     host: str = "127.0.0.1"
@@ -421,17 +443,30 @@ class EngineConfig:
     auto_evict_text_encoder: bool = True
     default_num_inference_steps: int = 8  # MiniMax-H3 Turbo 8-step scheduler
     enable_native_stereo_audio: bool = True
+    image_backend: ImageBackend = field(default_factory=lambda: ImageBackend(os.environ.get("OPENFAL_IMAGE_BACKEND", "pytorch")))
+    h3image_ncnn_executable: Optional[str] = field(default_factory=lambda: os.environ.get("OPENFAL_H3IMAGE_NCNN_EXECUTABLE"))
+    h3image_ncnn_model_dir: Optional[str] = field(default_factory=lambda: os.environ.get("OPENFAL_H3IMAGE_NCNN_MODEL_DIR"))
+    qwenimage_ncnn_executable: Optional[str] = field(default_factory=lambda: os.environ.get("OPENFAL_QWENIMAGE_NCNN_EXECUTABLE"))
+    qwenimage_ncnn_model_dir: Optional[str] = field(default_factory=lambda: os.environ.get("OPENFAL_QWENIMAGE_NCNN_MODEL_DIR"))
+    image_vulkan_gpu: int = field(default_factory=lambda: int(os.environ.get("OPENFAL_IMAGE_VULKAN_GPU", "0")))
+
+    def __post_init__(self) -> None:
+        self.image_backend = ImageBackend(self.image_backend)
+        if self.image_backend == ImageBackend.NCNN_VULKAN and self.image_vulkan_gpu < 0:
+            raise ValueError("OPENFAL_IMAGE_VULKAN_GPU must be a nonnegative Vulkan device index")
 
     @property
     def profile(self) -> HardwareProfile:
         return HARDWARE_PROFILES.get(self.profile_id, HARDWARE_PROFILES["dual_5060ti_32gb"])
 
 
-def get_default_config(profile_id: Optional[str] = None) -> EngineConfig:
+def get_default_config(profile_id: Optional[str] = None, *, image_backend: Optional[str] = None) -> EngineConfig:
     selected = profile_id or os.environ.get("OPENFAL_PROFILE", "dual_5060ti_32gb")
     if selected not in HARDWARE_PROFILES:
         selected = "dual_5060ti_32gb"
-    cfg = EngineConfig(profile_id=selected)
+    cfg = EngineConfig(profile_id=selected) if image_backend is None else EngineConfig(
+        profile_id=selected, image_backend=ImageBackend(image_backend),
+    )
     cfg.output_dir.mkdir(parents=True, exist_ok=True)
     cfg.cache_dir.mkdir(parents=True, exist_ok=True)
     return cfg

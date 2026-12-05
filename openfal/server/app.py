@@ -21,7 +21,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import ValidationError
 
-from openfal.config import EngineConfig, HARDWARE_PROFILES, get_default_config
+from openfal.config import EngineConfig, HARDWARE_PROFILES, get_default_config, use_synthetic_fallback
 from openfal.engine.runner import OpenFalRunner
 from openfal.server.queue_manager import FalQueueManager
 from openfal.server.schemas import MiniMaxH3Input, MiniMaxMusic3Input, ModelDownloadRequest, ProfileSwitchRequest
@@ -206,7 +206,7 @@ def _extract_input_payload(raw_body: Dict[str, Any]) -> Dict[str, Any]:
     return raw_body
 
 
-def _validate_generation_payload(raw_body: Dict[str, Any], endpoint_id: str = "") -> Dict[str, Any]:
+def _validate_generation_payload(raw_body: Dict[str, Any], endpoint_id: str, runner: OpenFalRunner) -> Dict[str, Any]:
     if "input" in raw_body and not isinstance(raw_body["input"], dict):
         raise RequestValidationError([{
             "type": "dict_type",
@@ -215,10 +215,13 @@ def _validate_generation_payload(raw_body: Dict[str, Any], endpoint_id: str = ""
             "input": raw_body["input"],
         }])
     payload = _extract_input_payload(raw_body)
+    partition = OpenFalRunner.resolve_partition_for_endpoint(endpoint_id)
     # MiniMax Music 3 is a separate contract: it requires `lyrics` and allows song-length durations.
-    schema = MiniMaxMusic3Input if "music" in endpoint_id else MiniMaxH3Input
+    schema = MiniMaxMusic3Input if partition == "MiniMax-Music-3" else MiniMaxH3Input
     try:
-        return schema.model_validate(payload).model_dump()
+        model = schema.model_validate(payload, context={"partition": partition})
+        exclude = {"reference_image_short_edge"} if getattr(model, "reference_image_short_edge", None) is None else None
+        validated = model.model_dump(exclude=exclude)
     except ValidationError as exc:
         errors = exc.errors(include_url=False)
         wrapped_fields = raw_body.get("input", {})
@@ -227,6 +230,12 @@ def _validate_generation_payload(raw_body: Dict[str, Any], endpoint_id: str = ""
             prefix = ("body", "input") if loc and loc[0] in wrapped_fields else ("body",)
             error["loc"] = prefix + loc
         raise RequestValidationError(errors, body=raw_body) from exc
+    try:
+        runner.validate_image_backend_request(endpoint_id, validated)
+    except ValueError as exc:
+        loc = ("body", "input") if "input" in raw_body else ("body",)
+        raise RequestValidationError([{"loc": loc, "type": "value_error", "msg": str(exc)}], body=raw_body) from exc
+    return validated
 
 
 def _base_url_from_request(request: Request) -> str:
@@ -319,8 +328,6 @@ def create_app(config: Optional[EngineConfig] = None) -> FastAPI:
 
     @app.get("/health")
     async def health() -> dict:
-        from openfal.runtime.common import use_synthetic_fallback
-
         return {
             "status": "ok",
             "engine": "openfal-strata-dit",
@@ -328,6 +335,7 @@ def create_app(config: Optional[EngineConfig] = None) -> FastAPI:
             "sleeping": runner.memory.sleeping,
             "active_profile": cfg.profile_id,
             "synthetic_mode": use_synthetic_fallback(),
+            "image_backend": cfg.image_backend,
             "auth_enabled": bool(cfg.api_key),
         }
 
@@ -364,6 +372,7 @@ def create_app(config: Optional[EngineConfig] = None) -> FastAPI:
                 runner._real_wan_runner = None
                 runner._real_wan_animate_runner = None
                 runner._real_minimax_runner = None
+                runner._real_music_runner = None
                 return updated
 
         try:
@@ -408,7 +417,22 @@ def create_app(config: Optional[EngineConfig] = None) -> FastAPI:
     # -------------------------------------------------------------------------
     @app.get("/v1/models/status")
     async def models_status() -> dict:
-        return runner.model_manager.get_all_status()
+        status = runner.model_manager.get_all_status()
+        if cfg.image_backend == "ncnn-vulkan":
+            routes = {}
+            for endpoint in SUPPORTED_ENDPOINTS:
+                route = endpoint["id"]
+                if not runner.is_image_endpoint(route):
+                    continue
+                runtime = runner._ncnn_image_runner(endpoint["partition"])
+                try:
+                    runtime.check_ready(editing=route.endswith(("/edit", "/image-to-image")))
+                    reason = None
+                except (OSError, RuntimeError, ValueError) as exc:
+                    reason = str(exc)
+                routes[route] = {"installed": reason is None, "reason": reason}
+            status["vulkan_image_routes"] = routes
+        return status
 
     @app.get("/v1/models/hardware-detect")
     async def models_hardware_detect() -> dict:
@@ -484,7 +508,16 @@ def create_app(config: Optional[EngineConfig] = None) -> FastAPI:
         target = cfg.output_dir / safe_name
         if not target.exists():
             raise HTTPException(status_code=404, detail=f"File '{safe_name}' not found")
-        media_type = "video/mp4" if safe_name.endswith(".mp4") else "image/png"
+        if safe_name.endswith(".mp4"):
+            media_type = "video/mp4"
+        elif safe_name.endswith(".wav"):
+            media_type = "audio/wav"
+        elif safe_name.endswith((".jpg", ".jpeg")):
+            media_type = "image/jpeg"
+        elif safe_name.endswith(".webp"):
+            media_type = "image/webp"
+        else:
+            media_type = "image/png"
         return FileResponse(target, media_type=media_type, filename=safe_name)
 
     # -------------------------------------------------------------------------
@@ -555,7 +588,7 @@ def create_app(config: Optional[EngineConfig] = None) -> FastAPI:
         endpoint_id: str, request: Request, raw_body: Dict[str, Any] = Body(...),
     ) -> dict:
         norm_ep = _normalize_endpoint_id(endpoint_id)
-        validated = _validate_generation_payload(raw_body, norm_ep)
+        validated = _validate_generation_payload(raw_body, norm_ep, runner)
         base_url = _base_url_from_request(request)
         job = await asyncio.to_thread(
             queue_mgr.submit_job,
@@ -583,7 +616,7 @@ def create_app(config: Optional[EngineConfig] = None) -> FastAPI:
                 detail=f"Unknown endpoint '{endpoint_id}'. See GET /v1/endpoints for supported Wan 2.2 MoE, Qwen-Image-2.1, and MiniMax H3 routes.",
             )
 
-        validated = _validate_generation_payload(raw_body, norm_ep)
+        validated = _validate_generation_payload(raw_body, norm_ep, runner)
         base_url = _base_url_from_request(request)
 
         # Support queue mode via query param `?queue=true` or header `x-fal-queue: true`

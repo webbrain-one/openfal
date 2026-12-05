@@ -146,7 +146,11 @@ def test_explicit_cuda_eviction_preserves_existing_cpu_cache_policy(lifecycle):
 
 
 def test_failed_cleanup_drops_shared_owners_and_preserves_inference_error(lifecycle, monkeypatch):
-    references = _install_shared_wan(lifecycle)
+    references = list(_install_shared_wan(lifecycle))
+    music = _Runtime("music", lifecycle.events)
+    lifecycle.runner._real_music_runner = music
+    references.extend((weakref.ref(music), weakref.ref(music.checkpoint)))
+    del music
     runner = lifecycle.runner
     runner._active_real_family = "wan_animate"
     runner._active_real_partition = "Wan2.2-Animate-14B"

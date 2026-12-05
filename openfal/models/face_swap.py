@@ -32,14 +32,20 @@ class ReferenceFaceSwapConditioner:
     def __init__(self, upload_dir: Optional[Path] = None):
         self.upload_dir = upload_dir
 
-    def load_image_from_url_or_path(self, url_or_path: str) -> Optional[Image.Image]:
+    def load_image_from_url_or_path(self, url_or_path: str, *, preserve_alpha: bool = False) -> Optional[Image.Image]:
         if not url_or_path:
             return None
+
+        def decode(source):
+            with Image.open(source) as image:
+                has_alpha = "A" in image.getbands() or "transparency" in image.info
+                return image.convert("RGBA" if preserve_alpha and has_alpha else "RGB")
+
         try:
             if url_or_path.startswith("data:image/"):
                 _, b64_data = url_or_path.split(",", 1)
                 raw = base64.b64decode(b64_data)
-                return Image.open(io.BytesIO(raw)).convert("RGB")
+                return decode(io.BytesIO(raw))
 
             if url_or_path.startswith(("http://", "https://")):
                 # Check if it points to local openfal /files/ storage first
@@ -47,15 +53,15 @@ class ReferenceFaceSwapConditioner:
                     fname = url_or_path.rsplit("/files/", 1)[-1]
                     local_candidate = self.upload_dir / fname
                     if local_candidate.exists():
-                        return Image.open(local_candidate).convert("RGB")
+                        return decode(local_candidate)
                 with urlopen(url_or_path, timeout=4.0) as resp:
-                    return Image.open(io.BytesIO(resp.read())).convert("RGB")
+                    return decode(io.BytesIO(resp.read()))
 
             p = Path(url_or_path)
             if p.exists():
-                return Image.open(p).convert("RGB")
+                return decode(p)
             if self.upload_dir is not None and (self.upload_dir / p.name).exists():
-                return Image.open(self.upload_dir / p.name).convert("RGB")
+                return decode(self.upload_dir / p.name)
         except Exception:
             return None
         return None

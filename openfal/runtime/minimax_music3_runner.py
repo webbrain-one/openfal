@@ -433,7 +433,6 @@ class RealMiniMaxMusic3Runner:
             elif on_log:
                 on_log("[MiniMax Music 3] Insufficient free VRAM for the language models; running them on CPU")
 
-        generator_device = "cpu" if pipe._execution_device.type == "cpu" else pipe._execution_device
         init_inputs: Dict[str, Any] = {
             "prompt": prompt,
             "lyrics": lyrics,
@@ -441,14 +440,16 @@ class RealMiniMaxMusic3Runner:
             "num_inference_steps": steps,
             "guidance_scale": guidance,
             "output_type": "pt",
-            "generator": torch.Generator(device=generator_device).manual_seed(int(seed)),
+            "generator": torch.Generator(device="cpu").manual_seed(int(seed)),
         }
         state = _build_music3_pipeline_state(pipe, init_inputs)
         sub_blocks = pipe.blocks.sub_blocks
 
-        pipe, state = sub_blocks["semantic_generator"](pipe, state)
-        self._release(("language_model", "rvq_depth_decoder"))
-        self._free_device(pipe._execution_device)
+        try:
+            pipe, state = sub_blocks["semantic_generator"](pipe, state)
+        finally:
+            self._release(("language_model", "rvq_depth_decoder"))
+            self._free_device(pipe._execution_device)
 
         frame_hiddens = state.get("frame_hiddens")
         frames = 0 if frame_hiddens is None else int(frame_hiddens.shape[1])
@@ -461,17 +462,18 @@ class RealMiniMaxMusic3Runner:
             ("condition_encoder", "transformer", "vocoder"), resolve_compute_device_and_dtype()[0]
         )
         pipe._strata_device = flow_device
-        pipe, state = sub_blocks["denoise"](pipe, state)
-        pipe, state = sub_blocks["decode"](pipe, state)
-
-        audios = state.get("audios")
-        if audios is None:
-            raise RuntimeError("MiniMax Music 3 produced no waveform")
-        waveform = audios[0] if hasattr(audios, "ndim") else audios
-        sample_rate = int(getattr(pipe.vocoder.config, "sampling_rate", SPECS.sampling_rate))
-        self._release(("condition_encoder", "transformer", "vocoder"))
-        self._free_device(flow_device)
-        self.memory.finish_generation()
+        try:
+            pipe, state = sub_blocks["denoise"](pipe, state)
+            pipe, state = sub_blocks["decode"](pipe, state)
+            audios = state.get("audios")
+            if audios is None:
+                raise RuntimeError("MiniMax Music 3 produced no waveform")
+            waveform = audios[0] if hasattr(audios, "ndim") else audios
+            sample_rate = int(getattr(pipe.vocoder.config, "sampling_rate", SPECS.sampling_rate))
+        finally:
+            self._release(("condition_encoder", "transformer", "vocoder"))
+            self._free_device(flow_device)
+            self.memory.finish_generation()
 
         out_path = output_path or (self.config.output_dir / f"minimax_music3_{int(seed)}.wav")
         out_path.parent.mkdir(parents=True, exist_ok=True)
