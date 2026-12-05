@@ -194,7 +194,7 @@ def _extract_input_payload(raw_body: Dict[str, Any]) -> Dict[str, Any]:
     return raw_body
 
 
-def _validate_generation_payload(raw_body: Dict[str, Any]) -> Dict[str, Any]:
+def _validate_generation_payload(raw_body: Dict[str, Any], endpoint_id: str) -> Dict[str, Any]:
     if "input" in raw_body and not isinstance(raw_body["input"], dict):
         raise RequestValidationError([{
             "type": "dict_type",
@@ -204,7 +204,9 @@ def _validate_generation_payload(raw_body: Dict[str, Any]) -> Dict[str, Any]:
         }])
     payload = _extract_input_payload(raw_body)
     try:
-        return MiniMaxH3Input.model_validate(payload).model_dump()
+        partition = OpenFalRunner.resolve_partition_for_endpoint(endpoint_id)
+        model = MiniMaxH3Input.model_validate(payload, context={"partition": partition})
+        return model.model_dump(exclude={"reference_image_short_edge"} if model.reference_image_short_edge is None else None)
     except ValidationError as exc:
         errors = exc.errors(include_url=False)
         wrapped_fields = raw_body.get("input", {})
@@ -540,8 +542,8 @@ def create_app(config: Optional[EngineConfig] = None) -> FastAPI:
     async def submit_to_fal_queue(
         endpoint_id: str, request: Request, raw_body: Dict[str, Any] = Body(...),
     ) -> dict:
-        validated = _validate_generation_payload(raw_body)
         norm_ep = _normalize_endpoint_id(endpoint_id)
+        validated = _validate_generation_payload(raw_body, norm_ep)
         base_url = _base_url_from_request(request)
         job = await asyncio.to_thread(
             queue_mgr.submit_job,
@@ -569,7 +571,7 @@ def create_app(config: Optional[EngineConfig] = None) -> FastAPI:
                 detail=f"Unknown endpoint '{endpoint_id}'. See GET /v1/endpoints for supported Wan 2.2 MoE, Qwen-Image-2.1, and MiniMax H3 routes.",
             )
 
-        validated = _validate_generation_payload(raw_body)
+        validated = _validate_generation_payload(raw_body, norm_ep)
         base_url = _base_url_from_request(request)
 
         # Support queue mode via query param `?queue=true` or header `x-fal-queue: true`

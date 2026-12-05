@@ -6,7 +6,9 @@ from __future__ import annotations
 
 from enum import Enum
 from typing import Any, Dict, List, Literal, Optional
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationInfo, field_validator
+
+from openfal.config import ReferenceImageShortEdge, validate_reference_image_short_edge
 
 
 class ResolutionEnum(str, Enum):
@@ -85,6 +87,9 @@ class MiniMaxH3Input(BaseModel):
         default_factory=list,
         description="Up to 9 reference images for subject/face consistency and omni-reference conditioning.",
     )
+    reference_image_short_edge: Optional[ReferenceImageShortEdge] = Field(
+        default=None, description="Short edge in pixels for Ref2VA still references. Defaults to 2048 on those routes.",
+    )
     reference_video_urls: List[str] = Field(
         default_factory=list,
         description="Up to 3 reference video clips for camera/motion transfer.",
@@ -95,6 +100,12 @@ class MiniMaxH3Input(BaseModel):
     )
 
     model_config = {"extra": "allow"}
+
+    @field_validator("reference_image_short_edge", mode="before")
+    @classmethod
+    def check_reference_image_short_edge(cls, value: Any, info: ValidationInfo) -> Any:
+        validate_reference_image_short_edge(value, (info.context or {}).get("partition", "Ref2VA"))
+        return value
 
 
 class FalLogEntry(BaseModel):

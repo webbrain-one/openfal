@@ -1260,6 +1260,7 @@ class RealMiniMaxH3Runner:
         output_path: Optional[Path] = None,
         enable_audio: bool = True,
         on_log: Optional[Callable[[str], None]] = None,
+        reference_image_short_edge: int = 2048,
     ) -> Path:
         """Run full 3-stage Strata MiniMax-H3 joint Video + 32kHz Stereo Audio generation."""
         refs = None
@@ -1305,8 +1306,16 @@ class RealMiniMaxH3Runner:
         pipe._strata_device = device
         sub_blocks = pipe.blocks.sub_blocks
 
-        # Stage 0: Layout / pre-encode preparation (lightweight)
-        pipe, state = sub_blocks["before_encode"](pipe, state)
+        # Diffusers reads this pipeline config only when normalizing Ref2VA still images.
+        previous_edge = pipe.config.reference_image_short_edge if partition == "Ref2VA" else None
+        change_edge = previous_edge is not None and previous_edge != reference_image_short_edge
+        if change_edge:
+            pipe.update_components(reference_image_short_edge=reference_image_short_edge)
+        try:
+            pipe, state = sub_blocks["before_encode"](pipe, state)
+        finally:
+            if change_edge:
+                self._pipe.update_components(reference_image_short_edge=previous_edge)
 
         # Stage 1: Qwen3-VL-32B Layer-50 conditioning (+ multimodal embedding cache for FL2VA)
         cache_key: Optional[str] = None

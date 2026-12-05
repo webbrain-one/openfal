@@ -12,7 +12,19 @@ import os
 from dataclasses import dataclass, field, asdict
 from enum import Enum
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Literal, Optional, get_args
+
+
+ReferenceImageShortEdge = Literal[1024, 2048]
+
+
+def validate_reference_image_short_edge(value: object, partition: str) -> None:
+    if value is None:
+        return
+    if partition != "Ref2VA":
+        raise ValueError("reference_image_short_edge is supported only on MiniMax H3 Ref2VA endpoints")
+    if type(value) is not int or value not in get_args(ReferenceImageShortEdge):
+        raise ValueError("reference_image_short_edge must be 1024 or 2048")
 
 
 class QuantizationMode(str, Enum):

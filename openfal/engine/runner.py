@@ -26,7 +26,7 @@ import time
 import uuid
 from typing import Any, Callable, Dict, List, Optional
 
-from openfal.config import EngineConfig
+from openfal.config import EngineConfig, validate_reference_image_short_edge
 from openfal.engine.downloader import StrataModelManager
 from openfal.engine.memory_hierarchy import StrataMemoryHierarchy
 from openfal.engine.text_cache import TextEncoderCache
@@ -392,6 +392,9 @@ class OpenFalRunner:
             requested_frames = max(22, int(round(duration * 24)))
             num_frames = ((requested_frames - 5 + 16) // 17) * 17 + 5
             width, height = max(256, round(width / 32) * 32), max(256, round(height / 32) * 32)
+            reference_options = {}
+            if payload.get("reference_image_short_edge") is not None:
+                reference_options["reference_image_short_edge"] = payload["reference_image_short_edge"]
             self._real_minimax_runner.generate_video(
                 partition=partition,
                 prompt=prompt,
@@ -408,6 +411,7 @@ class OpenFalRunner:
                 output_path=out_path,
                 enable_audio=enable_audio,
                 on_log=on_log,
+                **reference_options,
             )
             file_bytes = out_path.read_bytes()
             url_val = (
@@ -492,6 +496,10 @@ class OpenFalRunner:
         base_url: str = "http://localhost:8000",
         on_log: Optional[Callable[[str], None]] = None,
     ) -> Dict[str, Any]:
+        if "reference_image_short_edge" in payload:
+            validate_reference_image_short_edge(
+                payload["reference_image_short_edge"], self.resolve_partition_for_endpoint(endpoint_id)
+            )
         with self.execution_lock:
             try:
                 return self._execute(endpoint_id, payload, base_url, on_log)
