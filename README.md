@@ -4,6 +4,8 @@
 
 Local PyTorch inference for Qwen-Image-2.1, Wan 2.2 and MiniMax H3, with an HTTP API, a request queue, and a browser Studio. Model checkpoints stay on the Windows/Linux/macOS host running the server; clients can connect from another machine.
 
+Qwen-Image-2.1-Turbo and MiniMax H3-Image can also use a local [NCNN Vulkan image backend](#ncnn-vulkan-image-backend).
+
 The runtime loads supported single-file FP8/INT8 checkpoints and moves model blocks between host memory and the selected compute device. Hardware profiles guide offloading. They do not establish measured memory use, multi-GPU execution, or a performance advantage over other engines.
 
 ## Why openfal
@@ -177,6 +179,38 @@ openfal cleanup --dry-run
 openfal cleanup
 ```
 
+## NCNN Vulkan image backend
+
+Start the server with `--image-backend ncnn-vulkan` to run the existing Qwen and H3 text-to-image and edit routes through the upstream Vulkan executables. The default image backend is PyTorch. Video routes continue to use the video runners. Each Vulkan invocation loads the selected model for one output image.
+
+Install the executable for each image family you want to use. The Windows CLI integrations target [h3image-ncnn-vulkan 20261118](https://github.com/nihui/h3image-ncnn-vulkan/releases/tag/20261118) and [qwenimage-ncnn-vulkan 20261010](https://github.com/nihui/qwenimage-ncnn-vulkan/releases/tag/20261010). Use each release's model layout and supplied binaries for your OS.
+
+- **Qwen-Image-2.1-Turbo** needs the Turbo transformer and the base model's processor, text encoder and VAE. Install the vision encoder and its position embeddings for editing. Keep the sibling directories named `qwenimage21` and `qwenimage21-turbo`. The latter name selects the eight-step schedule. A download for text-to-image and editing, including both VAE halves, takes about 31.2 GB. [Qwen model files](https://huggingface.co/nihui-szyl/qwen-image-ncnn/tree/86b205ef3d6ecd7387b7796aeceefbffb6bf1883)
+- **MiniMax H3-Image** uses the six-step PDD schedule with guidance 1. Follow the release's prepared-model instructions for the processor, text and vision encoders, VAE, split transformer core, checksum sidecar and fixed modulation bank. The upstream prepared bundle is about 93.5 GB. [H3-Image model setup](https://github.com/nihui/h3image-ncnn-vulkan/tree/20261118#prepare-model-files)
+
+For example, install the OpenFAL server with `pip install -e .` and put the Qwen executable on `PATH`. The following PowerShell commands install the Qwen assets and serve the existing API. The `hf` command comes from `huggingface_hub`.
+
+```powershell
+hf download nihui-szyl/qwen-image-ncnn --revision 86b205ef3d6ecd7387b7796aeceefbffb6bf1883 --local-dir ./ncnn-models --include "qwenimage21-turbo/transformer/*" "qwenimage21/processor/*" "qwenimage21/text_encoder/*" "qwenimage21/vae/*" "qwenimage21/vision/*"
+$env:OPENFAL_QWENIMAGE_NCNN_MODEL_DIR = (Resolve-Path ./ncnn-models/qwenimage21-turbo).Path
+openfal serve --image-backend ncnn-vulkan
+```
+
+| Server environment variable | Purpose |
+| --- | --- |
+| `OPENFAL_IMAGE_BACKEND` | `pytorch` or `ncnn-vulkan`. The serve flag can override this value. |
+| `OPENFAL_IMAGE_VULKAN_GPU` | Vulkan device index, default `0`. Use the id reported by NCNN on multi-GPU hosts. |
+| `OPENFAL_H3IMAGE_NCNN_EXECUTABLE`, `OPENFAL_QWENIMAGE_NCNN_EXECUTABLE` | Absolute paths to the executables. By default OpenFAL searches `PATH` for `h3image-ncnn-vulkan` and `qwenimage-ncnn-vulkan`. |
+| `OPENFAL_H3IMAGE_NCNN_MODEL_DIR`, `OPENFAL_QWENIMAGE_NCNN_MODEL_DIR` | Model directories. Defaults are `<weights-dir>/ncnn/h3image` and `<weights-dir>/ncnn/qwenimage21-turbo`. |
+
+Use `GET /v1/models/status` to check `vulkan_image_routes` for the executable and assets required by each route. The separate `components` catalog describes the PyTorch installer. A successful Vulkan request returns `strata_engine.mode = "real_ncnn_vulkan"` and `strata_engine.vulkan_gpu`. Reference uploads, queue polling, PNG file URLs and inline responses use the usual HTTP API.
+
+Both Vulkan engines accept up to ten ordered reference images. Qwen accepts transparent PNG references for editing and can produce RGBA images. Explicit seeds are unsigned, up to 32 bits for Qwen and 64 bits for H3. Each image in a batch advances the seed by one. With caching enabled, H3-Image can store up to 512 MiB of derived prompt and reference features under `<model-dir>/.cache/h3image-exact`.
+
+**Windows hardware validation.** On an RTX 5090, Qwen Turbo generated a 512×512 image through the HTTP API in 83.5 s. A queued edit of the uploaded PNG completed in 82.1 s. With eight steps and seed 42 it changed a red teapot to blue and retained the handle, spout and framing. Both PNGs had an alpha channel, but the requested transparent background remained almost opaque. These single-request times include subprocess startup and model loading.
+
+On a Radeon Pro WX 5100 with Windows driver `30.0.13018.2`, the same verified Qwen assets reached the transformer's low-VRAM loading path at 256×256, then Vulkan returned `VK_ERROR_DEVICE_LOST`. H3-Image validation covered the release executable, arguments and API integration. End-to-end generation on the local test host remains unverified because its prepared weights exceeded the space available on the workspace drive.
+
 ## Call the API
 
 For a client on another machine, replace `127.0.0.1` with the server's LAN address and allow the selected port through the server firewall. `localhost` on a Mac refers to the Mac, not the Windows server.
@@ -191,7 +225,7 @@ Invoke-RestMethod -Method Post `
   ConvertTo-Json -Depth 8
 ```
 
-The response contains `images`, `seed`, `timings` and `strata_engine` metadata. Fetch the returned image URL to inspect the result. For real inference, `strata_engine.mode` is `real_pytorch`.
+The response contains `images`, `seed`, `timings` and `strata_engine` metadata. Fetch the returned image URL to inspect the result. The PyTorch backend reports `strata_engine.mode` as `real_pytorch`.
 
 ### Edit with a local reference
 

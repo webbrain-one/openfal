@@ -15,6 +15,7 @@ function studio(responses) {
       querySelectorAll: () => [],
     },
     window: { addEventListener() {}, location: { origin: "http://localhost:8008" } },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
     setTimeout: callback => callback(),
     fetch: async (url, options) => {
       state.calls++;
@@ -25,10 +26,27 @@ function studio(responses) {
       return { ok: true, json: async () => response };
     },
   });
+  context.window.fetch = context.fetch;
   vm.runInContext(script, context);
   context.refreshModelHub = async () => { state.refreshes++; };
   return { context, state, log: elements.logBox, elements };
 }
+
+test("Studio shows readiness for the selected Vulkan image route", async () => {
+  const { context, elements } = studio([{
+    components: [{ component_id: "qwen_image_21", installed: false }],
+    vulkan_image_routes: {
+      "qwen/image-2.1/text-to-image": { installed: true, reason: null },
+      "qwen/image-2.1/edit": { installed: false, reason: "Missing vision encoder" },
+    },
+  }]);
+  await context.refreshModelReadiness();
+  assert.match(elements.simpleModelStatusBadge.textContent, /Ready/);
+  vm.runInContext('simpleState.task = "i2i"; simpleState.modelEndpoint = "qwen/image-2.1/edit";', context);
+  context.updateSimpleModelStatusBadge();
+  assert.match(elements.simpleModelStatusBadge.textContent, /Setup incomplete/);
+  assert.equal(elements.simpleModelStatusBadge.title, "Missing vision encoder");
+});
 
 test("Studio reports a background metadata failure and refreshes readiness", async () => {
   const task = { task_id: "install-1", status: "RUNNING", logs: ["starting"] };

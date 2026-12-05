@@ -1835,6 +1835,12 @@
       selectSimpleTask(simpleState.task, { preservePrompt: true });
     }
 
+    function modelOptionLabel(model) {
+      const status = modelStatusMap[model.endpoint] || modelStatusMap[model.component];
+      if (!status) return model.name;
+      return model.name + (status.installed ? " (Ready)" : " (Setup incomplete)");
+    }
+
     function selectSimpleTask(task, opts = {}) {
       if (!SIMPLE_MODELS[task]) return;
       simpleState.task = task;
@@ -1850,9 +1856,7 @@
         for (const m of models) {
           const opt = document.createElement("option");
           opt.value = m.endpoint;
-          const status = modelStatusMap[m.component];
-          const suffix = status ? (status.installed ? " (Ready)" : " (Weights missing)") : "";
-          opt.textContent = `${m.name}${suffix}`;
+          opt.textContent = modelOptionLabel(m);
           sel.appendChild(opt);
         }
         if (opts.preferredEndpoint && models.some(m => m.endpoint === opts.preferredEndpoint)) {
@@ -1947,7 +1951,8 @@
       const badge = document.getElementById("simpleModelStatusBadge");
       const meta = getSimpleModelMeta();
       if (!badge || !meta) return;
-      const st = modelStatusMap[meta.component];
+      const st = modelStatusMap[meta.endpoint] || modelStatusMap[meta.component];
+      badge.title = st?.reason || "";
       if (!st) {
         badge.className = "pill";
         badge.textContent = "Checking...";
@@ -1958,7 +1963,7 @@
         badge.textContent = "● Ready";
       } else {
         badge.className = "pill pill-warn";
-        badge.textContent = "○ Weights missing";
+        badge.textContent = "○ Setup incomplete";
       }
     }
 
@@ -1974,20 +1979,19 @@
           nextMap[c.component_id] = c;
           if (c.installed) readyCount++;
         }
-        modelStatusMap = nextMap;
+        modelStatusMap = Object.assign(nextMap, data.vulkan_image_routes);
         const hwPill = document.getElementById("simpleHwPill");
         if (hwPill && components.length) {
           hwPill.style.display = "inline-block";
-          hwPill.textContent = `${readyCount}/${components.length} models installed`;
+          const inventory = data.vulkan_image_routes ? "PyTorch components installed" : "models installed";
+          hwPill.textContent = `${readyCount}/${components.length} ${inventory}`;
         }
         // Refresh labels in dropdown to include status
         const sel = document.getElementById("simpleModelSelect");
         if (sel && sel.options) {
           const models = SIMPLE_MODELS[simpleState.task] || [];
           for (let i = 0; i < models.length && i < sel.options.length; i++) {
-            const st = modelStatusMap[models[i].component];
-            const suffix = st ? (st.installed ? " (Ready)" : " (Weights missing)") : "";
-            sel.options[i].textContent = `${models[i].name}${suffix}`;
+            sel.options[i].textContent = modelOptionLabel(models[i]);
           }
         }
         updateSimpleModelStatusBadge();
