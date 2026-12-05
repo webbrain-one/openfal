@@ -395,6 +395,10 @@ class OpenFalRunner:
             reference_options = {}
             if payload.get("reference_image_short_edge") is not None:
                 reference_options["reference_image_short_edge"] = payload["reference_image_short_edge"]
+            block_residency = {
+                "vram_counter_blocks": self.config.profile.resident_vram_blocks,
+                "ram_pantry_blocks": self.config.profile.total_dit_blocks - self.config.profile.resident_vram_blocks,
+            }
             self._real_minimax_runner.generate_video(
                 partition=partition,
                 prompt=prompt,
@@ -411,6 +415,7 @@ class OpenFalRunner:
                 output_path=out_path,
                 enable_audio=enable_audio,
                 on_log=on_log,
+                block_residency=block_residency,
                 **reference_options,
             )
             file_bytes = out_path.read_bytes()
@@ -441,8 +446,7 @@ class OpenFalRunner:
                     "partition": partition,
                     "mode": "real_pytorch",
                     "profile_id": self.config.profile_id,
-                    "vram_counter_blocks": self.config.profile.resident_vram_blocks,
-                    "ram_pantry_blocks": self.config.profile.total_dit_blocks - self.config.profile.resident_vram_blocks,
+                    **block_residency,
                 },
             }
 
