@@ -24,7 +24,7 @@ from pydantic import ValidationError
 from openfal.config import EngineConfig, HARDWARE_PROFILES, get_default_config, use_synthetic_fallback
 from openfal.engine.runner import OpenFalRunner
 from openfal.server.queue_manager import FalQueueManager
-from openfal.server.schemas import MiniMaxH3Input, ModelDownloadRequest, ProfileSwitchRequest
+from openfal.server.schemas import MiniMaxH3Input, MiniMaxMusic3Input, ModelDownloadRequest, ProfileSwitchRequest
 
 
 SUPPORTED_ENDPOINTS = [
@@ -172,6 +172,18 @@ SUPPORTED_ENDPOINTS = [
         "category": "Image-to-Image / Face Edit (MiniMax H3-Image)",
         "description": "Reference-guided image editing, style transfer, and portrait editing.",
     },
+    {
+        "id": "minimax/music3/text-to-music",
+        "alias": "fal-ai/minimax/music3/text-to-music",
+        "backend": "minimax_music3",
+        "partition": "MiniMax-Music-3",
+        "category": "Text-to-Music (MiniMax Music 3)",
+        "description": (
+            "Standalone MiniMax Music 3 text-to-music: lyrics plus a music description render a 44.1 kHz stereo "
+            "WAV (up to 300 s). Download it with `openfal download --component minimax_music3`; it is not part of "
+            "the MiniMax-H3 video/image bundles."
+        ),
+    },
 ]
 
 
@@ -203,10 +215,13 @@ def _validate_generation_payload(raw_body: Dict[str, Any], endpoint_id: str, run
             "input": raw_body["input"],
         }])
     payload = _extract_input_payload(raw_body)
+    partition = OpenFalRunner.resolve_partition_for_endpoint(endpoint_id)
+    # MiniMax Music 3 is a separate contract: it requires `lyrics` and allows song-length durations.
+    schema = MiniMaxMusic3Input if partition == "MiniMax-Music-3" else MiniMaxH3Input
     try:
-        partition = OpenFalRunner.resolve_partition_for_endpoint(endpoint_id)
-        model = MiniMaxH3Input.model_validate(payload, context={"partition": partition})
-        validated = model.model_dump(exclude={"reference_image_short_edge"} if model.reference_image_short_edge is None else None)
+        model = schema.model_validate(payload, context={"partition": partition})
+        exclude = {"reference_image_short_edge"} if getattr(model, "reference_image_short_edge", None) is None else None
+        validated = model.model_dump(exclude=exclude)
     except ValidationError as exc:
         errors = exc.errors(include_url=False)
         wrapped_fields = raw_body.get("input", {})
@@ -357,6 +372,7 @@ def create_app(config: Optional[EngineConfig] = None) -> FastAPI:
                 runner._real_wan_runner = None
                 runner._real_wan_animate_runner = None
                 runner._real_minimax_runner = None
+                runner._real_music_runner = None
                 return updated
 
         try:
@@ -492,7 +508,16 @@ def create_app(config: Optional[EngineConfig] = None) -> FastAPI:
         target = cfg.output_dir / safe_name
         if not target.exists():
             raise HTTPException(status_code=404, detail=f"File '{safe_name}' not found")
-        media_type = "video/mp4" if safe_name.endswith(".mp4") else "image/png"
+        if safe_name.endswith(".mp4"):
+            media_type = "video/mp4"
+        elif safe_name.endswith(".wav"):
+            media_type = "audio/wav"
+        elif safe_name.endswith((".jpg", ".jpeg")):
+            media_type = "image/jpeg"
+        elif safe_name.endswith(".webp"):
+            media_type = "image/webp"
+        else:
+            media_type = "image/png"
         return FileResponse(target, media_type=media_type, filename=safe_name)
 
     # -------------------------------------------------------------------------

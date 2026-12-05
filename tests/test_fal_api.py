@@ -58,6 +58,7 @@ def test_model_downloader_and_strata_shard_packer(tmp_path: Path) -> None:
     st0 = client.get("/v1/models/status").json()
     assert "vulkan_image_routes" not in st0
     assert len(st0["components"]) == len(MODEL_COMPONENTS)
+    assert "minimax_music3" in {entry["component_id"] for entry in st0["components"]}
 
     # Pack 50-block Strata safetensors shards for Ref2VA (Video Face Swap partition)
     dl_resp = client.post(

@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from enum import Enum
 from typing import Any, Dict, List, Literal, Optional
-from pydantic import BaseModel, Field, ValidationInfo, field_validator
+from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator
 
 from openfal.config import ReferenceImageShortEdge, validate_reference_image_short_edge
 
@@ -106,6 +106,58 @@ class MiniMaxH3Input(BaseModel):
     def check_reference_image_short_edge(cls, value: Any, info: ValidationInfo) -> Any:
         validate_reference_image_short_edge(value, (info.context or {}).get("partition", "Ref2VA"))
         return value
+
+
+class MiniMaxMusic3Input(BaseModel):
+    """Input contract for the standalone `minimax_music3` text-to-music component (MiniMax Music 3)."""
+
+    prompt: str = Field(
+        ...,
+        description=(
+            "Music description: genre, subgenre, BPM, key, emotional progression, vocals and arrangement. "
+            "A Structured Caption (Global Metadata / Vocal Details / Arrangement) gives the finest control."
+        ),
+    )
+    lyrics: str = Field(
+        ...,
+        description=(
+            "The lyric sheet to sing. Section tags such as [Intro], [Verse], [Chorus] or [Outro] must each "
+            "start their own line; text on the same line as a tag is dropped by the checkpoint contract."
+        ),
+    )
+    duration: float = Field(default=30.0, ge=1.0, le=300.0, description="Song length in seconds (1 to 300s).")
+    audio_duration: Optional[float] = Field(
+        default=None, ge=1.0, le=300.0, description="Alias for `duration` (matches the MiniMax Music 3 API)."
+    )
+    seed: Optional[int] = Field(default=None, description="Random seed for reproducible songs.")
+    num_inference_steps: Optional[int] = Field(
+        default=None,
+        ge=1,
+        le=100,
+        description="Flow-matching denoising steps (default 30).",
+    )
+    guidance_scale: Optional[float] = Field(
+        default=None,
+        ge=0.0,
+        le=10.0,
+        description="Flow-matching classifier-free guidance (default 1.7).",
+    )
+    sync_mode: bool = Field(default=False, description="Return inline base64 data URI instead of local URL.")
+    reference_image_short_edge: Optional[ReferenceImageShortEdge] = Field(default=None, exclude=True)
+
+    @field_validator("reference_image_short_edge", mode="before")
+    @classmethod
+    def check_reference_image_short_edge(cls, value: Any, info: ValidationInfo) -> Any:
+        validate_reference_image_short_edge(value, (info.context or {}).get("partition", "MiniMax-Music-3"))
+        return value
+
+    @model_validator(mode="after")
+    def _resolve_audio_duration(self) -> "MiniMaxMusic3Input":
+        if self.audio_duration is not None:
+            self.duration = self.audio_duration
+        return self
+
+    model_config = {"extra": "allow"}
 
 
 class FalLogEntry(BaseModel):

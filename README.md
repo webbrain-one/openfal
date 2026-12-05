@@ -27,6 +27,7 @@ The runtime loads supported single-file FP8/INT8 checkpoints and moves model blo
 | Text-to-image and image editing | `minimax/h3/text-to-image`, `minimax/h3/image-to-image` | MiniMax H3-Image |
 | Character animation from a driving performance | `wan/v2.2/animate` | Wan2.2-Animate-14B |
 | Character replacement in a driving scene | `wan/v2.2/recast` | Wan2.2-Animate-14B |
+| Text-to-music (lyrics + music description) | `minimax/music3/text-to-music` | MiniMax Music 3 (standalone component) |
 
 Wan Animate uses an identity image and a driving video, with local CLIP conditioning, whole-body pose detection and face-motion crops. Replacement additionally uses SAM2 video segmentation to condition the background. These are generative workflows; identity, motion and scene fidelity still require visual inspection.
 
@@ -156,19 +157,23 @@ Sizes below are approximate download sizes for the supported FP8/INT8 selection,
 | `minimax-omni-compact` | Ref2VA and shared Qwen3-VL-32B/video/audio VAEs | 48.0 GB |
 | `minimax-sulphur` | Sulphur-3 FL2VA fine-tune and shared Qwen3-VL-32B/video/audio VAEs | 49.4 GB |
 | `minimax-only` | FL2VA, Ref2VA, H3-Image and shared components | 88.1 GB |
-| `all` | Both model families | 186.7 GB |
+| `music-only` | MiniMax Music 3 text-to-music (flow transformer, language models, Flow-VAE decoder) | 11.9 GB |
+| `all` | Both video/image model families; MiniMax Music 3 is opt-in and is never included | 186.7 GB |
 
 The compact MiniMax bundle supplies Ref2VA; it does not contain the dedicated FL2VA or H3-Image checkpoints.
+MiniMax Music 3 is a separate component: it shares no checkpoint, config folder or bundle with the MiniMax-H3
+video/image pack, so `minimax-only`, `minimax-omni-compact` and `all` do not download it.
 
 ```powershell
 openfal download --component alibaba-only --quant fp8_e4m3
 openfal download --component minimax-only --quant fp8_e4m3
 openfal download --component minimax-omni-compact --quant fp8_e4m3
 openfal download --component minimax-sulphur --quant fp8_e4m3
+openfal download --component music-only --quant fp8_e4m3
 openfal download --component all --quant fp8_e4m3
 ```
 
-Individual IDs are `wan22_t2v_moe`, `wan22_i2v_moe`, `wan22_animate`, `qwen_image_21`, `fl2va`, `ref2va`, `h3-image`, `qwen3_vl`, `vae`, and `sulphur3`. Individual MiniMax DiT installs include their shared encoder/decoder dependencies. Wan components share their UMT5 encoder and compatible VAE.
+Individual IDs are `wan22_t2v_moe`, `wan22_i2v_moe`, `wan22_animate`, `qwen_image_21`, `fl2va`, `ref2va`, `h3-image`, `qwen3_vl`, `vae`, `sulphur3`, and `minimax_music3`. Individual MiniMax DiT installs include their shared encoder/decoder dependencies. Wan components share their UMT5 encoder and compatible VAE.
 
 Sulphur-3 (`SulphurAI/Sulphur-3`) is an uncensored MiniMax-H3 FL2VA fine-tune, so it reuses the MiniMax-H3 encoder, VAEs, scheduler and routes. Install it with `openfal download --component sulphur3 --quant fp8_e4m3` (or the `minimax-sulphur` bundle). Once `weights/MiniMax-H3/Sulphur-3/` holds a supported checkpoint, it takes the place of the stock FL2VA DiT for the `minimax/h3/text-to-video` and `minimax/h3/image-to-video` routes; with no Sulphur-3 files the original FL2VA checkpoint is used. Install the quantized `quantized/s3_raw_int8.safetensors` (INT8, ~21 GB). The repo's W4A8 file follows the project-wide rule that W4A8, GGUF and NVFP4 are not run, and its unquantized `s3.safetensors` is a single-file BF16 checkpoint you can place by hand rather than download.
 
@@ -259,6 +264,29 @@ curl -X POST http://127.0.0.1:8008/queue/wan/v2.2/text-to-video \
 Submission returns `request_id`, `status_url`, `response_url` and `cancel_url`. Poll `status_url` (optionally with `?logs=1`) until `COMPLETED` or `FAILED`, then fetch `response_url` only on success. `/requests/{id}/status/stream` provides SSE updates. Both direct requests and queued generation use the same serialized model execution path.
 
 Wan image-to-video requires a starting image. MiniMax FL2VA accepts first and/or last frame anchors. MiniMax Ref2VA accepts reference images, videos and audio; it enforces at most nine images, three videos, three audio clips and twelve references total. Audio references require a visual reference. Reference decoding failures fail the request instead of being silently ignored.
+
+### Generate a song (MiniMax Music 3)
+
+MiniMax Music 3 is its own component and route: `prompt` carries the music description, `lyrics` the
+section-tagged lyric sheet, and the result is a 44.1 kHz stereo WAV published under `/files/...`.
+
+```bash
+openfal download --component minimax_music3 --quant fp8_e4m3
+
+curl -X POST http://127.0.0.1:8008/minimax/music3/text-to-music \
+  -H "Content-Type: application/json" \
+  -d '{
+    "prompt": "Genre: acoustic pop. BPM: 96. Key: C major. Warm and intimate, building gently into the chorus. Vocals: soft female lead, close and breathy. Arrangement: fingerpicked guitar and soft piano; brushed drums and upright bass enter in the chorus.",
+    "lyrics": "[Verse]\nMorning light filtering through the pine\nEvery quiet street is yours and mine\n[Chorus]\nSoftly the world begins to breathe",
+    "duration": 30,
+    "seed": 7
+  }'
+```
+
+Requests fail when `lyrics` is missing, and section tags such as `[Verse]` or `[Chorus]` must each start their
+own line. `duration` (or `audio_duration`) accepts up to 300 seconds. The INT8 checkpoint stack is streamed
+through the Strata memory hierarchy, so a 16 GB card is enough; when free VRAM is smaller than a stage needs,
+that stage runs on the CPU instead of failing.
 
 ### Animate or replace a character
 

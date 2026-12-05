@@ -59,6 +59,7 @@ class OpenFalRunner:
         self._real_wan_runner = None
         self._real_wan_animate_runner = None
         self._real_minimax_runner = None
+        self._real_music_runner = None
         self._active_real_family: Optional[str] = None
         self._active_real_partition: Optional[str] = None
         # Schedulers, module residency and the memory hierarchy are shared per runner.
@@ -66,7 +67,13 @@ class OpenFalRunner:
 
     def evict(self) -> None:
         """Release real GPU allocations as well as the telemetry state."""
-        runtimes = (self._real_qwen_runner, self._real_wan_animate_runner, self._real_wan_runner, self._real_minimax_runner)
+        runtimes = (
+            self._real_qwen_runner,
+            self._real_wan_animate_runner,
+            self._real_wan_runner,
+            self._real_minimax_runner,
+            self._real_music_runner,
+        )
         for runtime in runtimes:
             if runtime is not None:
                 runtime.evict()
@@ -86,6 +93,7 @@ class OpenFalRunner:
             self._real_wan_animate_runner = None
             self._real_wan_runner = None
             self._real_minimax_runner = None
+            self._real_music_runner = None
             # The loop variable also owns a reference to the last runtime.
             runtime = None
             gc.collect()
@@ -111,6 +119,8 @@ class OpenFalRunner:
                 self._real_wan_animate_runner.evict()
             elif self._active_real_family == "minimax_h3" and self._real_minimax_runner is not None:
                 self._real_minimax_runner.evict()
+            elif self._active_real_family == "minimax_music3" and self._real_music_runner is not None:
+                self._real_music_runner.evict()
         self._active_real_family = next_family
 
     def _load_reference_images(self, urls: List[str], limit: int, *, preserve_alpha: bool = False) -> list:
@@ -488,7 +498,90 @@ class OpenFalRunner:
                 },
             }
 
+        if backend_family == "minimax_music3":
+            from openfal.runtime.minimax_music3_runner import RealMiniMaxMusic3Runner
+
+            if self._real_music_runner is None:
+                self._real_music_runner = RealMiniMaxMusic3Runner(self.config, self.memory)
+            if not self._real_music_runner.has_weights():
+                return None
+
+            self._evict_other_backends("minimax_music3")
+
+            lyrics = payload.get("lyrics") or payload.get("lyrics_text") or ""
+            fname = f"openfal_audio_{short_id}.wav"
+            out_path = self.config.output_dir / fname
+            self._real_music_runner.generate_music(
+                prompt=prompt,
+                lyrics=lyrics,
+                audio_duration=duration,
+                num_steps=num_steps,
+                guidance_scale=guidance_scale,
+                seed=seed,
+                output_path=out_path,
+                on_log=on_log,
+            )
+            return self._build_music3_response(
+                out_path=out_path,
+                fname=fname,
+                prompt=prompt,
+                lyrics=lyrics,
+                seed=seed,
+                sync_mode=sync_mode,
+                base_url_clean=base_url_clean,
+                mode="real_pytorch",
+                t0=t0,
+            )
+
         return None
+
+    def _build_music3_response(
+        self,
+        *,
+        out_path: Any,
+        fname: str,
+        prompt: str,
+        lyrics: str,
+        seed: int,
+        sync_mode: bool,
+        base_url_clean: str,
+        mode: str,
+        t0: float,
+    ) -> Dict[str, Any]:
+        import wave
+
+        file_bytes = out_path.read_bytes()
+        url_val = (
+            "data:audio/wav;base64," + base64.b64encode(file_bytes).decode("ascii")
+            if sync_mode
+            else f"{base_url_clean}/files/{fname}"
+        )
+        with wave.open(str(out_path), "rb") as wav_file:
+            sample_rate = int(wav_file.getframerate())
+            channels = int(wav_file.getnchannels())
+            audio_seconds = wav_file.getnframes() / float(sample_rate)
+
+        return {
+            "audio": {
+                "url": url_val,
+                "file_name": fname,
+                "file_size": len(file_bytes),
+                "content_type": "audio/wav",
+                "duration": round(audio_seconds, 3),
+                "sample_rate": sample_rate,
+                "channels": channels,
+            },
+            "seed": seed,
+            "prompt": prompt,
+            "lyrics": lyrics,
+            "timings": {"inference": round(time.perf_counter() - t0, 3)},
+            "strata_engine": {
+                "backend": "minimax_music3",
+                "partition": "MiniMax-Music-3",
+                "mode": mode,
+                "profile_id": self.config.profile_id,
+            },
+        }
 
     @staticmethod
     def resolve_backend_and_partition(endpoint_id: str) -> tuple[str, str]:
@@ -501,6 +594,9 @@ class OpenFalRunner:
             if "image-to-video" in ep or "i2v" in ep:
                 return "wan22_moe", "Wan2.2-I2V-A14B"
             return "wan22_moe", "Wan2.2-T2V-A14B"
+        # MiniMax Music 3 is a standalone text-to-music stack, never a MiniMax-H3 partition
+        if "music" in ep:
+            return "minimax_music3", "MiniMax-Music-3"
         # MiniMax-H3 optional backend
         if any(k in ep for k in ("text-to-image", "image-to-image", "h3-image", "/edit")):
             return "minimax_h3", "H3-Image"
@@ -527,6 +623,8 @@ class OpenFalRunner:
                 return 20, 1.0
             return 40, 3.5 if partition == "Wan2.2-I2V-A14B" else 4.0
         # MiniMax-H3 checkpoints are guidance-distilled; base FL2VA/Ref2VA use ~30 steps
+        if backend_family == "minimax_music3":
+            return 30, 1.7
         if partition == "H3-Image":
             return 6, 1.0
         return 30, 1.0
@@ -555,6 +653,7 @@ class OpenFalRunner:
                     self._real_wan_runner = None
                     self._real_wan_animate_runner = None
                     self._real_minimax_runner = None
+                    self._real_music_runner = None
                     self._active_real_family = None
                     self._active_real_partition = None
                 self.memory.finish_generation()
@@ -636,6 +735,12 @@ class OpenFalRunner:
             if backend_family == "minimax_h3" and partition != "Ref2VA" and (ref_videos or ref_audios):
                 raise ValueError("Video/audio references require a MiniMax reference-to-video endpoint")
 
+        if backend_family == "minimax_music3" and not str(payload.get("lyrics") or "").strip():
+            raise ValueError(
+                "MiniMax Music 3 requires `lyrics` (a section-tagged lyric sheet); `prompt` carries the "
+                "music description (genre, BPM, key, vocals, arrangement)"
+            )
+
         width, height = self.dit.resolve_dimensions(resolution, aspect_ratio)
 
         # If real PyTorch `.safetensors` checkpoints exist on disk, run genuine neural inference
@@ -669,11 +774,52 @@ class OpenFalRunner:
                 "Wan2.2-I2V-A14B": "wan22_i2v_moe",
                 "Wan2.2-Animate-14B": "wan22_animate",
                 "FL2VA": "fl2va", "Ref2VA": "ref2va", "H3-Image": "h3-image",
+                "MiniMax-Music-3": "minimax_music3",
             }.get(partition, "all")
             raise RuntimeError(
                 f"No usable model weights for {partition}. "
                 f"Run: openfal download --component {component}. "
                 "Synthetic rendering is only available with OPENFAL_SYNTHETIC_FALLBACK=1."
+            )
+
+        if backend_family == "minimax_music3":
+            import wave
+            import numpy as np
+
+            self.memory.switch_partition(partition)
+            lyrics = payload.get("lyrics") or payload.get("lyrics_text") or ""
+            synth_sec = max(1.0, min(duration, 5.0))
+            sample_rate = 44100
+            channels = 2
+            n_samples = int(round(synth_sec * sample_rate))
+            t_arr = np.linspace(0.0, synth_sec, n_samples, endpoint=False, dtype=np.float32)
+            freq = 220.0 + (seed % 12) * 20.0
+            left = 0.15 * np.sin(2.0 * np.pi * freq * t_arr)
+            right = 0.15 * np.sin(2.0 * np.pi * (freq * 1.25) * t_arr)
+            pcm16 = np.clip(np.stack((left, right), axis=-1) * 32767.0, -32768.0, 32767.0).astype(np.int16)
+
+            short_id = uuid.uuid4().hex[:10]
+            base_url_clean = base_url.rstrip("/")
+            fname = f"openfal_audio_{short_id}.wav"
+            self.config.output_dir.mkdir(parents=True, exist_ok=True)
+            out_path = self.config.output_dir / fname
+            with wave.open(str(out_path), "wb") as wav_file:
+                wav_file.setnchannels(channels)
+                wav_file.setsampwidth(2)
+                wav_file.setframerate(sample_rate)
+                wav_file.writeframes(pcm16.tobytes())
+
+            self.memory.finish_generation()
+            return self._build_music3_response(
+                out_path=out_path,
+                fname=fname,
+                prompt=prompt,
+                lyrics=lyrics,
+                seed=seed,
+                sync_mode=sync_mode,
+                base_url_clean=base_url_clean,
+                mode="synthetic",
+                t0=t0,
             )
 
         # Stage 1: Streamed Text/Multimodal Encoding + Immediate VRAM Eviction
