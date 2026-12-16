@@ -196,10 +196,16 @@ def test_optional_api_key_authentication(tmp_path: Path) -> None:
     assert health.status_code == 200
     assert health.json()["auth_enabled"] is True
     assert client.get("/").status_code == 200
+    admin_page = client.get("/admin")
+    assert admin_page.status_code == 200
+    assert "Admin Panel" in admin_page.text
 
     # Protected routes reject missing or wrong credentials
     assert client.get("/v1/endpoints").status_code == 401
     assert client.get("/v1/endpoints", headers={"Authorization": "Key wrong"}).status_code == 401
+    assert client.get("/v1/admin/usage").status_code == 401
+    assert client.get("/v1/admin/usage", headers={"Authorization": "Key wrong"}).status_code == 401
+    assert client.get("/v1/admin/usage", headers={"Authorization": "Key super-secret-local-key"}).status_code == 200
 
     # Accepts fal-style Authorization: Key, Bearer, X-API-Key, and query param
     assert client.get("/v1/endpoints", headers={"Authorization": "Key super-secret-local-key"}).status_code == 200

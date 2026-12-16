@@ -246,7 +246,7 @@ def _base_url_from_request(request: Request) -> str:
     return f"{scheme}://{host}"
 
 
-_PUBLIC_PATHS = frozenset({"/", "/health", "/docs", "/docs/oauth2-redirect", "/openapi.json", "/redoc"})
+_PUBLIC_PATHS = frozenset({"/", "/admin", "/health", "/docs", "/docs/oauth2-redirect", "/openapi.json", "/redoc"})
 
 
 def _extract_request_api_key(request: Request) -> Optional[str]:
@@ -265,7 +265,7 @@ def _extract_request_api_key(request: Request) -> Optional[str]:
 def create_app(config: Optional[EngineConfig] = None) -> FastAPI:
     cfg = config or get_default_config()
     runner = OpenFalRunner(cfg)
-    queue_mgr = FalQueueManager(runner)
+    queue_mgr = FalQueueManager(runner, usage_path=cfg.cache_dir / "usage_stats.json")
 
     app = FastAPI(
         title="openfal — Local fal-Compatible Inference Server (Qwen-Image-2.1, Wan 2.2 & MiniMax H3)",

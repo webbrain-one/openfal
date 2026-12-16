@@ -9,11 +9,14 @@ Supports both:
 from __future__ import annotations
 
 import asyncio
+import json
+import os
 import threading
 import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from openfal.engine.runner import OpenFalRunner
@@ -34,6 +37,7 @@ class QueuedJob:
     result: Optional[Dict[str, Any]] = None
     error: Optional[str] = None
     done_event: threading.Event = field(default_factory=threading.Event)
+    usage_recorded: bool = False
 
     def add_log(self, message: str, level: str = "INFO") -> None:
         ts = datetime.now(timezone.utc).isoformat()
@@ -61,11 +65,133 @@ class QueuedJob:
 
 
 class FalQueueManager:
-    def __init__(self, runner: OpenFalRunner):
+    def __init__(self, runner: OpenFalRunner, usage_path: Optional[Path] = None):
         self.runner = runner
         self._jobs: Dict[str, QueuedJob] = {}
         self._lock = threading.RLock()
         self._execution_lock = runner.execution_lock
+        self._usage_path = Path(usage_path) if usage_path is not None else None
+        self._persisted_usage = self._load_persisted_usage()
+
+    @staticmethod
+    def _empty_endpoint_bucket(endpoint_id: str) -> dict:
+        return {
+            "endpoint_id": endpoint_id,
+            "requests": 0,
+            "completed": 0,
+            "failed": 0,
+            "cancelled": 0,
+            "timed_jobs": 0,
+            "total_inference_seconds": 0.0,
+        }
+
+    @staticmethod
+    def _empty_persisted_usage() -> dict:
+        return {
+            "version": 1,
+            "total_finished": 0,
+            "status_counts": {"COMPLETED": 0, "FAILED": 0, "CANCELLED": 0},
+            "total_inference_seconds": 0.0,
+            "timed_jobs": 0,
+            "by_endpoint": {},
+            "recent_jobs": [],
+        }
+
+    @staticmethod
+    def _job_usage_entry(job: QueuedJob) -> dict:
+        duration = None
+        if job.started_at and job.completed_at:
+            duration = round(max(0.0, job.completed_at - job.started_at), 3)
+        return {
+            "request_id": job.request_id,
+            "endpoint_id": job.endpoint_id,
+            "status": job.status,
+            "prompt": str(job.payload.get("prompt", ""))[:140],
+            "created_at": job.created_at,
+            "started_at": job.started_at,
+            "completed_at": job.completed_at,
+            "duration_seconds": duration,
+            "error": job.error,
+        }
+
+    def _load_persisted_usage(self) -> dict:
+        state = self._empty_persisted_usage()
+        if self._usage_path is None or not self._usage_path.exists():
+            return state
+        try:
+            loaded = json.loads(self._usage_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return state
+        if not isinstance(loaded, dict):
+            return state
+        try:
+            state["total_finished"] = int(loaded.get("total_finished", 0) or 0)
+            state["timed_jobs"] = int(loaded.get("timed_jobs", 0) or 0)
+            state["total_inference_seconds"] = float(loaded.get("total_inference_seconds", 0.0) or 0.0)
+            counts = loaded.get("status_counts") or {}
+            for key in ("COMPLETED", "FAILED", "CANCELLED"):
+                state["status_counts"][key] = int(counts.get(key, 0) or 0)
+            by_endpoint = loaded.get("by_endpoint") or {}
+            if isinstance(by_endpoint, dict):
+                for endpoint_id, bucket in by_endpoint.items():
+                    if not isinstance(bucket, dict):
+                        continue
+                    normalized = FalQueueManager._empty_endpoint_bucket(str(endpoint_id))
+                    normalized["requests"] = int(bucket.get("requests", 0) or 0)
+                    normalized["completed"] = int(bucket.get("completed", 0) or 0)
+                    normalized["failed"] = int(bucket.get("failed", 0) or 0)
+                    normalized["cancelled"] = int(bucket.get("cancelled", 0) or 0)
+                    normalized["timed_jobs"] = int(bucket.get("timed_jobs", 0) or 0)
+                    normalized["total_inference_seconds"] = float(bucket.get("total_inference_seconds", 0.0) or 0.0)
+                    state["by_endpoint"][str(endpoint_id)] = normalized
+            recent_jobs = loaded.get("recent_jobs") or []
+            if isinstance(recent_jobs, list):
+                state["recent_jobs"] = [job for job in recent_jobs if isinstance(job, dict)]
+        except (TypeError, ValueError):
+            return self._empty_persisted_usage()
+        return state
+
+    def _save_persisted_usage(self) -> None:
+        if self._usage_path is None:
+            return
+        try:
+            self._usage_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp_path = self._usage_path.with_name(self._usage_path.name + ".tmp")
+            tmp_path.write_text(
+                json.dumps(self._persisted_usage, ensure_ascii=False, separators=(",", ":")),
+                encoding="utf-8",
+            )
+            os.replace(tmp_path, self._usage_path)
+        except OSError:
+            pass
+
+    def _record_terminal_job(self, job: QueuedJob) -> None:
+        """Add a finished job to the persistent usage summary once."""
+        with self._lock:
+            if job.usage_recorded or job.status not in ("COMPLETED", "FAILED", "CANCELLED"):
+                return
+            state = self._persisted_usage
+            status = job.status
+            job.usage_recorded = True
+            entry = self._job_usage_entry(job)
+            duration = entry["duration_seconds"]
+            state["total_finished"] += 1
+            state["status_counts"][status] = state["status_counts"].get(status, 0) + 1
+            bucket = state["by_endpoint"].setdefault(
+                job.endpoint_id, self._empty_endpoint_bucket(job.endpoint_id)
+            )
+            bucket["requests"] += 1
+            bucket[status.lower()] += 1
+            if duration is not None:
+                state["timed_jobs"] += 1
+                state["total_inference_seconds"] = round(state["total_inference_seconds"] + duration, 3)
+                bucket["timed_jobs"] += 1
+                bucket["total_inference_seconds"] = round(bucket["total_inference_seconds"] + duration, 3)
+            state["recent_jobs"].insert(0, entry)
+            state["recent_jobs"] = sorted(
+                state["recent_jobs"], key=lambda item: item.get("created_at") or 0.0, reverse=True
+            )[:50]
+            self._save_persisted_usage()
 
     def submit_job(
         self,
@@ -123,6 +249,7 @@ class FalQueueManager:
                 job.status = "COMPLETED"
                 job.completed_at = time.time()
                 job.add_log(f"Completed '{job.endpoint_id}' in {job.completed_at - job.started_at:.2f}s")
+                self._record_terminal_job(job)
         except Exception as exc:
             with self._lock:
                 if job.status == "CANCELLED":
@@ -131,6 +258,7 @@ class FalQueueManager:
                 job.status = "FAILED"
                 job.completed_at = time.time()
                 job.add_log(f"Generation failed: {exc}", level="ERROR")
+                self._record_terminal_job(job)
         finally:
             job.done_event.set()
 
@@ -145,6 +273,7 @@ class FalQueueManager:
                 job.status = "CANCELLED"
                 job.completed_at = time.time()
                 job.add_log("Request cancelled by client", level="WARNING")
+                self._record_terminal_job(job)
                 job.done_event.set()
             return job
 
@@ -163,79 +292,68 @@ class FalQueueManager:
             ]
 
     def usage_stats(self, recent_limit: int = 25) -> dict:
-        """Aggregate request counts, timings and per-endpoint usage for the admin panel."""
+        """Aggregate persisted and in-session usage for the admin panel."""
         with self._lock:
-            jobs = list(self._jobs.values())
-            recent = sorted(jobs, key=lambda j: j.created_at, reverse=True)[:recent_limit]
+            active_jobs = [
+                job for job in self._jobs.values()
+                if job.status in ("IN_QUEUE", "IN_PROGRESS")
+            ]
+            persisted = self._persisted_usage
             status_counts = {
                 "IN_QUEUE": 0,
                 "IN_PROGRESS": 0,
-                "COMPLETED": 0,
-                "FAILED": 0,
-                "CANCELLED": 0,
+                "COMPLETED": int(persisted["status_counts"].get("COMPLETED", 0)),
+                "FAILED": int(persisted["status_counts"].get("FAILED", 0)),
+                "CANCELLED": int(persisted["status_counts"].get("CANCELLED", 0)),
             }
             by_endpoint: Dict[str, dict] = {}
-            total_inference_seconds = 0.0
-            timed_jobs = 0
-            for job in jobs:
+            for endpoint_id, bucket in persisted["by_endpoint"].items():
+                row = self._empty_endpoint_bucket(endpoint_id)
+                for key in ("requests", "completed", "failed", "cancelled", "timed_jobs"):
+                    row[key] = int(bucket.get(key, 0))
+                row["total_inference_seconds"] = round(float(bucket.get("total_inference_seconds", 0.0)), 3)
+                row["in_progress"] = 0
+                row["in_queue"] = 0
+                row["avg_inference_seconds"] = None
+                by_endpoint[endpoint_id] = row
+            for job in active_jobs:
                 status_counts[job.status] = status_counts.get(job.status, 0) + 1
-                bucket = by_endpoint.setdefault(
-                    job.endpoint_id,
-                    {
-                        "endpoint_id": job.endpoint_id,
-                        "requests": 0,
-                        "completed": 0,
-                        "failed": 0,
-                        "cancelled": 0,
-                        "in_progress": 0,
-                        "in_queue": 0,
-                        "total_inference_seconds": 0.0,
-                        "avg_inference_seconds": None,
-                    },
-                )
+                bucket = by_endpoint.setdefault(job.endpoint_id, {
+                    **self._empty_endpoint_bucket(job.endpoint_id),
+                    "in_progress": 0,
+                    "in_queue": 0,
+                    "avg_inference_seconds": None,
+                })
                 bucket["requests"] += 1
-                if job.status == "COMPLETED":
-                    bucket["completed"] += 1
-                elif job.status == "FAILED":
-                    bucket["failed"] += 1
-                elif job.status == "CANCELLED":
-                    bucket["cancelled"] += 1
-                elif job.status == "IN_PROGRESS":
+                if job.status == "IN_PROGRESS":
                     bucket["in_progress"] += 1
                 elif job.status == "IN_QUEUE":
                     bucket["in_queue"] += 1
-                if job.started_at and job.completed_at:
-                    duration = max(0.0, job.completed_at - job.started_at)
-                    total_inference_seconds += duration
-                    timed_jobs += 1
-                    bucket["total_inference_seconds"] = round(
-                        bucket["total_inference_seconds"] + duration, 3
-                    )
-                    completed_count = bucket["completed"] + bucket["failed"] + bucket["cancelled"]
-                    bucket["avg_inference_seconds"] = round(
-                        bucket["total_inference_seconds"] / max(1, completed_count), 3
-                    )
+
+            for bucket in by_endpoint.values():
+                timed_jobs_for_endpoint = bucket["timed_jobs"]
+                bucket["avg_inference_seconds"] = round(
+                    bucket["total_inference_seconds"] / timed_jobs_for_endpoint, 3
+                ) if timed_jobs_for_endpoint else None
+
+            recent_jobs: List[dict] = []
+            seen_ids = set()
+            candidates = [dict(entry) for entry in persisted["recent_jobs"]]
+            candidates.extend(self._job_usage_entry(job) for job in self._jobs.values())
+            for entry in sorted(candidates, key=lambda item: item.get("created_at") or 0.0, reverse=True):
+                request_id = entry.get("request_id")
+                if request_id in seen_ids:
+                    continue
+                seen_ids.add(request_id)
+                recent_jobs.append(entry)
+                if len(recent_jobs) >= recent_limit:
+                    break
 
             finished = status_counts["COMPLETED"] + status_counts["FAILED"]
-            recent_jobs = []
-            for job in recent:
-                duration = None
-                if job.started_at and job.completed_at:
-                    duration = round(max(0.0, job.completed_at - job.started_at), 3)
-                recent_jobs.append({
-                    "request_id": job.request_id,
-                    "endpoint_id": job.endpoint_id,
-                    "status": job.status,
-                    "prompt": str(job.payload.get("prompt", ""))[:140],
-                    "created_at": job.created_at,
-                    "started_at": job.started_at,
-                    "completed_at": job.completed_at,
-                    "duration_seconds": duration,
-                    "error": job.error,
-                })
-
+            total_inference_seconds = round(float(persisted["total_inference_seconds"]), 3)
+            timed_jobs = int(persisted["timed_jobs"])
             return {
-                "total_requests": len(jobs),
+                "total_requests": int(persisted["total_finished"]) + len(active_jobs),
                 "status_counts": status_counts,
                 "completed": status_counts["COMPLETED"],
                 "failed": status_counts["FAILED"],
@@ -245,7 +363,7 @@ class FalQueueManager:
                 "success_rate_pct": round(
                     (status_counts["COMPLETED"] / finished) * 100.0, 1
                 ) if finished else None,
-                "total_inference_seconds": round(total_inference_seconds, 3),
+                "total_inference_seconds": total_inference_seconds,
                 "avg_inference_seconds": round(
                     total_inference_seconds / max(1, timed_jobs), 3
                 ) if timed_jobs else None,
