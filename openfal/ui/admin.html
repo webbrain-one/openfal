@@ -1,0 +1,633 @@
+<!DOCTYPE html>
+<html lang="en" class="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>openfal — Admin Panel (Usage &amp; Hardware)</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='bg' x1='0' y1='0' x2='0' y2='64' gradientUnits='userSpaceOnUse'%3E%3Cstop offset='0' stop-color='%2318203f'/%3E%3Cstop offset='1' stop-color='%23090c18'/%3E%3C/linearGradient%3E%3ClinearGradient id='r' x1='110' y1='410' x2='410' y2='110' gradientUnits='userSpaceOnUse'%3E%3Cstop offset='0' stop-color='%2322d3ee'/%3E%3Cstop offset='0.5' stop-color='%236366f1'/%3E%3Cstop offset='1' stop-color='%23c084fc'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='14' fill='url(%23bg)'/%3E%3Cg transform='translate(32 32) scale(0.1287) translate(-270 -242)'%3E%3Cpath d='M387.5 267.5A132 132 0 1 1 260.6 124.1' fill='none' stroke='url(%23r)' stroke-width='56' stroke-linecap='round'/%3E%3Cpath d='M372.0 68.0Q385.0 127.0 444.0 140.0Q385.0 153.0 372.0 212.0Q359.0 153.0 300.0 140.0Q359.0 127.0 372.0 68.0Z' fill='%23fff'/%3E%3C/g%3E%3C/svg%3E" />
+  <style>
+    :root {
+      --bg-0: #09090b;
+      --bg-1: #111113;
+      --bg-2: #18181b;
+      --bg-3: #27272a;
+      --border: #27272a;
+      --border-strong: #3f3f46;
+      --text-0: #fafafa;
+      --text-1: #a1a1aa;
+      --text-2: #71717a;
+      --accent: #3b82f6;
+      --emerald: #22c55e;
+      --amber: #eab308;
+      --rose: #ef4444;
+      --header-bg: rgba(9, 9, 11, 0.9);
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+    }
+    html.light {
+      --bg-0: #f4f4f5;
+      --bg-1: #ffffff;
+      --bg-2: #f4f4f5;
+      --bg-3: #e4e4e7;
+      --border: #e4e4e7;
+      --border-strong: #d4d4d8;
+      --text-0: #09090b;
+      --text-1: #52525b;
+      --text-2: #71717a;
+      --accent: #2563eb;
+      --emerald: #16a34a;
+      --amber: #ca8a04;
+      --rose: #dc2626;
+      --header-bg: rgba(255, 255, 255, 0.92);
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: var(--sans);
+      background: var(--bg-0);
+      color: var(--text-0);
+      line-height: 1.5;
+      min-height: 100vh;
+      -webkit-font-smoothing: antialiased;
+    }
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 24px;
+      background: var(--header-bg);
+      border-bottom: 1px solid var(--border);
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      backdrop-filter: blur(10px);
+    }
+    .brand { display: flex; align-items: center; gap: 12px; text-decoration: none; color: var(--text-0); }
+    .brand h1 { font-size: 17px; font-weight: 700; letter-spacing: -0.02em; }
+    .brand span.sub { font-size: 12px; color: var(--text-1); display: block; }
+    .header-controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    select, button, a.btn-link, input[type="password"] {
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 500;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--bg-2);
+      color: var(--text-0);
+      padding: 7px 12px;
+      text-decoration: none;
+      cursor: pointer;
+    }
+    button:hover, a.btn-link:hover { background: var(--bg-3); border-color: var(--border-strong); }
+    input[type="password"] { cursor: text; width: 150px; padding: 6px 10px; font-size: 12px; cursor: text; }
+    .container { max-width: 1280px; margin: 0 auto; padding: 24px; }
+    .card {
+      background: var(--bg-1);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 20px;
+      margin-bottom: 16px;
+    }
+    .card-title {
+      font-size: 13px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--text-1);
+      margin-bottom: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .pill {
+      padding: 3px 9px;
+      border-radius: 4px;
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 500;
+      background: var(--bg-2);
+      border: 1px solid var(--border);
+      color: var(--accent);
+    }
+    .pill-ok { color: var(--emerald); border-color: rgba(34, 197, 94, 0.4); }
+    .pill-warn { color: var(--amber); border-color: rgba(234, 179, 8, 0.4); }
+    .pill-err { color: var(--rose); border-color: rgba(239, 68, 68, 0.4); }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    @media (max-width: 980px) { .kpi-grid { grid-template-columns: repeat(2, 1fr); } }
+    @media (max-width: 560px) { .kpi-grid { grid-template-columns: 1fr; } }
+    .kpi {
+      background: var(--bg-1);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 14px 16px;
+    }
+    .kpi h4 {
+      font-size: 11px;
+      color: var(--text-1);
+      text-transform: uppercase;
+      letter-spacing: 0.03em;
+      margin-bottom: 4px;
+    }
+    .kpi .metric {
+      font-size: 22px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      color: var(--text-0);
+    }
+    .kpi .submetric { font-size: 11.5px; color: var(--text-2); margin-top: 3px; }
+    .two-col {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 16px;
+    }
+    @media (max-width: 980px) { .two-col { grid-template-columns: 1fr; } }
+    .gpu-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+      gap: 12px;
+    }
+    .gpu-device {
+      background: var(--bg-2);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 14px;
+    }
+    .gpu-device h4 {
+      font-size: 13px;
+      font-weight: 700;
+      margin-bottom: 2px;
+      display: flex;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .gpu-meta { font-size: 11.5px; color: var(--text-2); margin-bottom: 10px; }
+    .bar-row { margin-bottom: 9px; }
+    .bar-label {
+      display: flex;
+      justify-content: space-between;
+      font-size: 11.5px;
+      color: var(--text-1);
+      margin-bottom: 4px;
+      font-variant-numeric: tabular-nums;
+    }
+    .bar-track {
+      height: 8px;
+      border-radius: 4px;
+      background: var(--bg-3);
+      overflow: hidden;
+    }
+    .bar-fill {
+      height: 100%;
+      border-radius: 4px;
+      background: var(--accent);
+      transition: width 0.25s ease;
+    }
+    .bar-fill.emerald { background: var(--emerald); }
+    .bar-fill.amber { background: var(--amber); }
+    .bar-fill.rose { background: var(--rose); }
+    .stat-row {
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 6px 0;
+      border-bottom: 1px solid var(--border);
+      font-size: 12.5px;
+    }
+    .stat-row:last-child { border-bottom: none; }
+    .stat-row .label { color: var(--text-1); }
+    .stat-row .value { font-family: var(--mono); font-size: 12px; text-align: right; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th {
+      text-align: left;
+      font-size: 10.5px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--text-2);
+      padding: 6px 8px;
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+    td {
+      padding: 7px 8px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    tr:last-child td { border-bottom: none; }
+    td.mono, th.mono { font-family: var(--mono); font-size: 11px; }
+    td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .table-wrap { overflow-x: auto; }
+    .muted { color: var(--text-2); font-size: 12px; }
+    .notice {
+      border-radius: 8px;
+      padding: 12px 16px;
+      margin-bottom: 16px;
+      font-size: 12.5px;
+      border: 1px solid var(--border);
+      background: var(--bg-1);
+    }
+    .notice.err { border-color: rgba(239, 68, 68, 0.4); color: var(--rose); }
+    .prompt-cell { max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .status-COMPLETED { color: var(--emerald); }
+    .status-FAILED { color: var(--rose); }
+    .status-IN_PROGRESS { color: var(--accent); }
+    .status-IN_QUEUE, .status-CANCELLED { color: var(--amber); }
+  </style>
+</head>
+<body>
+  <header>
+    <a class="brand" href="/">
+      <svg width="26" height="26" viewBox="88 60 364 364" fill="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="ad-ring" x1="110" y1="410" x2="410" y2="110" gradientUnits="userSpaceOnUse">
+            <stop offset="0" stop-color="#22d3ee"/>
+            <stop offset="0.5" stop-color="#6366f1"/>
+            <stop offset="1" stop-color="#c084fc"/>
+          </linearGradient>
+        </defs>
+        <path d="M387.5 267.5A132 132 0 1 1 171.2 154.9" stroke="url(#ad-ring)" stroke-width="56" stroke-linecap="round"/>
+        <circle cx="219.6" cy="129.1" r="16" fill="#8b8cf8"/>
+        <circle cx="253.7" cy="124.0" r="11" fill="#a78bfa"/>
+        <circle cx="281.2" cy="126.4" r="6.5" fill="#c084fc"/>
+        <path d="M372.0 68.0Q385.0 127.0 444.0 140.0Q385.0 153.0 372.0 212.0Q359.0 153.0 300.0 140.0Q359.0 127.0 372.0 68.0Z" fill="#8b5cf6"/>
+      </svg>
+      <div>
+        <h1>openfal <span class="pill">Admin Panel</span></h1>
+        <span class="sub">Usage statistics &amp; live hardware telemetry</span>
+      </div>
+    </a>
+
+    <div class="header-controls">
+      <input id="apiKeyInput" type="password" placeholder="API key (LAN)" autocomplete="off" spellcheck="false" />
+      <span id="refreshBadge" class="pill">Loading…</span>
+      <a href="/" class="btn-link">Studio</a>
+      <a href="/memory-profile" class="btn-link">Memory Profile</a>
+      <button type="button" id="themeToggleBtn" onclick="toggleTheme()" style="padding:7px 9px;">Theme</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <div id="errorNotice" class="notice err" style="display:none;"></div>
+
+    <section class="kpi-grid" id="kpiGrid"></section>
+
+    <section class="card">
+      <div class="card-title">
+        <span>GPU Use</span>
+        <span id="gpuSourceBadge" class="pill">—</span>
+      </div>
+      <div id="gpuNote" class="muted" style="margin-bottom:10px;"></div>
+      <div class="gpu-grid" id="gpuGrid"></div>
+    </section>
+
+    <div class="two-col">
+      <section class="card">
+        <div class="card-title">
+          <span>Engine &amp; VRAM Estimate</span>
+          <span id="engineStageBadge" class="pill">—</span>
+        </div>
+        <div id="engineStats"></div>
+      </section>
+
+      <section class="card">
+        <div class="card-title">
+          <span>System &amp; Storage</span>
+        </div>
+        <div id="systemStats"></div>
+      </section>
+    </div>
+
+    <section class="card">
+      <div class="card-title">
+        <span>Requests by Endpoint</span>
+        <span id="endpointCountBadge" class="pill">0 endpoints</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Endpoint</th>
+              <th>Requests</th>
+              <th>Completed</th>
+              <th>Failed</th>
+              <th>Cancelled</th>
+              <th>Active</th>
+              <th>Avg time</th>
+              <th>Total time</th>
+            </tr>
+          </thead>
+          <tbody id="endpointRows"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-title">
+        <span>Recent Requests</span>
+        <span class="pill">last 25</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Time</th>
+              <th>Endpoint</th>
+              <th>Status</th>
+              <th>Duration</th>
+              <th>Prompt / Error</th>
+              <th>Request ID</th>
+            </tr>
+          </thead>
+          <tbody id="jobRows"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    (function () {
+      const KEY_STORAGE = "openfal.apiKey";
+      const nativeFetch = window.fetch.bind(window);
+      window.fetch = function (input, init) {
+        init = init || {};
+        const url = typeof input === "string" ? input : (input && input.url) || "";
+        const sameOrigin = !url || url.startsWith("/") || url.startsWith(window.location.origin);
+        if (sameOrigin) {
+          const key = localStorage.getItem(KEY_STORAGE) || "";
+          if (key) {
+            init.headers = init.headers || {};
+            const existing = init.headers["Authorization"] || init.headers["authorization"];
+            if (!existing) init.headers["Authorization"] = "Key " + key;
+          }
+        }
+        return nativeFetch(input, init);
+      };
+    })();
+
+    function applyTheme(theme) {
+      const next = theme === "dark" ? "dark" : "light";
+      try { localStorage.setItem("openfal_theme", next); } catch (e) {}
+      document.documentElement.classList.toggle("light", next === "light");
+      document.documentElement.classList.toggle("dark", next === "dark");
+      const btn = document.getElementById("themeToggleBtn");
+      if (btn) btn.textContent = next === "light" ? "Dark theme" : "Light theme";
+    }
+
+    function toggleTheme() {
+      applyTheme(document.documentElement.classList.contains("light") ? "dark" : "light");
+    }
+
+    function esc(value) {
+      return String(value == null ? "" : value)
+        .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+    }
+
+    function fmtNum(value, digits) {
+      if (value === null || value === undefined || Number.isNaN(Number(value))) return "—";
+      return Number(value).toFixed(digits === undefined ? 1 : digits);
+    }
+
+    function fmtDuration(seconds) {
+      if (seconds === null || seconds === undefined) return "—";
+      const s = Number(seconds);
+      if (s < 60) return s.toFixed(1) + "s";
+      const m = Math.floor(s / 60);
+      if (m < 60) return m + "m " + Math.round(s % 60) + "s";
+      const h = Math.floor(m / 60);
+      return h + "h " + (m % 60) + "m";
+    }
+
+    function fmtBytesGb(mb) {
+      if (mb === null || mb === undefined) return "—";
+      const gb = Number(mb) / 1024;
+      return gb.toFixed(1) + " GB";
+    }
+
+    function fmtTime(ts) {
+      if (!ts) return "—";
+      const d = new Date(Number(ts) * 1000);
+      return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    }
+
+    function barClass(pct) {
+      if (pct === null || pct === undefined) return "";
+      if (pct >= 90) return "rose";
+      if (pct >= 70) return "amber";
+      return "emerald";
+    }
+
+    function renderBars(label, pct, detail, cls) {
+      const width = pct === null || pct === undefined ? 0 : Math.max(0, Math.min(100, pct));
+      return `
+        <div class="bar-row">
+          <div class="bar-label"><span>${esc(label)}</span><span>${esc(detail || (pct === null || pct === undefined ? "—" : fmtNum(pct, 1) + "%"))}</span></div>
+          <div class="bar-track"><div class="bar-fill ${cls || barClass(width)}" style="width:${width}%"></div></div>
+        </div>`;
+    }
+
+    function renderKpis(data) {
+      const usage = data.usage || {};
+      const server = data.server || {};
+      const cards = [
+        ["Total requests", usage.total_requests ?? 0, `Active: ${usage.in_progress ?? 0} · Queued: ${usage.in_queue ?? 0}`],
+        ["Success rate", usage.success_rate_pct === null || usage.success_rate_pct === undefined ? "—" : fmtNum(usage.success_rate_pct, 1) + "%", `${usage.completed ?? 0} completed · ${usage.failed ?? 0} failed`],
+        ["Avg inference time", fmtDuration(usage.avg_inference_seconds), `${fmtDuration(usage.total_inference_seconds)} total across requests`],
+        ["Uptime", fmtDuration(server.uptime_seconds), `Server v${server.version} · ${server.profile_id || "no profile"}`],
+      ];
+      document.getElementById("kpiGrid").innerHTML = cards.map(c => `
+        <div class="kpi">
+          <h4>${esc(c[0])}</h4>
+          <div class="metric">${esc(c[1])}</div>
+          <div class="submetric">${esc(c[2])}</div>
+        </div>`).join("");
+    }
+
+    function renderGpu(data) {
+      const gpu = data.gpu || {};
+      const devices = gpu.devices || [];
+      const badge = document.getElementById("gpuSourceBadge");
+      badge.textContent = gpu.source || "unknown";
+      badge.className = "pill " + (gpu.is_live ? "pill-ok" : "pill-warn");
+      document.getElementById("gpuNote").textContent = gpu.is_live
+        ? "Live values reported by " + gpu.source + ". Utilization, temperature and power are device-wide totals."
+        : "No live GPU driver counter is available. VRAM below is the hardware-profile estimate, not a live hardware measurement.";
+
+      const grid = document.getElementById("gpuGrid");
+      if (!devices.length) {
+        grid.innerHTML = '<div class="muted">No GPU devices detected.</div>';
+        return;
+      }
+      grid.innerHTML = devices.map(dev => {
+        const util = dev.utilization_pct;
+        const memPct = dev.memory_used_pct;
+        const memDetail = (dev.memory_used_gb !== null && dev.memory_used_gb !== undefined)
+          ? `${fmtNum(dev.memory_used_gb, 2)} / ${fmtNum(dev.memory_total_gb, 2)} GB`
+          : fmtBytesGb(dev.memory_used_mb) + " / " + fmtBytesGb(dev.memory_total_mb);
+        const extras = [];
+        if (dev.temperature_c !== null && dev.temperature_c !== undefined) extras.push(`🌡 ${fmtNum(dev.temperature_c, 0)} °C`);
+        if (dev.power_draw_w !== null && dev.power_draw_w !== undefined) {
+          extras.push(`⚡ ${fmtNum(dev.power_draw_w, 0)}${dev.power_limit_w ? " / " + fmtNum(dev.power_limit_w, 0) : ""} W`);
+        }
+        if (dev.torch_allocated_gb !== null && dev.torch_allocated_gb !== undefined) extras.push(`PyTorch allocated ${fmtNum(dev.torch_allocated_gb, 2)} GB`);
+        if (dev.torch_reserved_gb !== null && dev.torch_reserved_gb !== undefined) extras.push(`reserved ${fmtNum(dev.torch_reserved_gb, 2)} GB`);
+        if (dev.resident_blocks_count !== null && dev.resident_blocks_count !== undefined) extras.push(`${dev.resident_blocks_count} resident blocks`);
+        return `
+          <div class="gpu-device">
+            <h4><span>GPU ${esc(dev.device_id)} · ${esc(dev.name)}</span><span class="pill ${gpu.is_live ? "pill-ok" : "pill-warn"}">${esc(dev.source || gpu.source || "")}</span></h4>
+            <div class="gpu-meta">${esc(extras.join(" · ") || "No extra counters")}</div>
+            ${renderBars("GPU utilization", util, util === null || util === undefined ? "Not reported" : fmtNum(util, 1) + "%")}
+            ${renderBars("VRAM use", memPct, memPct === null || memPct === undefined ? memDetail : memDetail + " (" + fmtNum(memPct, 1) + "%)")}
+          </div>`;
+      }).join("");
+    }
+
+    function renderEngine(data) {
+      const engine = data.engine || {};
+      const tiers = engine.tiers || {};
+      const t1 = tiers.tier1_vram_counter || {};
+      const t2 = tiers.tier2_ram_pantry || {};
+      const t3 = tiers.tier3_nvme_storeroom || {};
+      const cache = engine.text_encoder_cache || {};
+      const profile = engine.profile || {};
+      const badge = document.getElementById("engineStageBadge");
+      badge.textContent = `${engine.active_stage || "idle"} · ${engine.active_partition || "—"}`;
+      badge.className = "pill " + ((data.server && data.server.sleeping) ? "pill-warn" : "pill-ok");
+
+      const rows = [
+        ["Hardware profile", profile.profile_id || "—"],
+        ["Compute backend", engine.compute_backend || "—"],
+        ["Sleeping", engine.sleeping ? "yes" : "no"],
+        ["Est. Tier 1 VRAM", `${fmtNum(t1.used_gb, 2)} / ${fmtNum(t1.budget_gb, 2)} GB (${fmtNum(t1.utilization_pct, 1)}%)`],
+        ["Resident DiT blocks", `${t1.resident_dit_blocks ?? "—"} + ${t1.ping_pong_slots ?? "—"} DMA slots`],
+        ["Est. Tier 2 RAM", `${fmtNum(t2.used_gb, 2)} GB (${t2.streamed_dit_blocks ?? "—"} streamed blocks)`],
+        ["Est. Tier 3 NVMe", `${fmtNum(t3.mapped_gb, 2)} GB`],
+        ["Text encoder cache", `hits ${cache.hits ?? 0} · misses ${cache.misses ?? 0}`],
+      ];
+      document.getElementById("engineStats").innerHTML = rows.map(r => `
+        <div class="stat-row"><span class="label">${esc(r[0])}</span><span class="value">${esc(r[1])}</span></div>`).join("")
+        + `<p class="muted" style="margin-top:10px;">Telemetry kind: ${esc(engine.telemetry_kind || "profile_estimate")}. Tier values are profile estimates, not live hardware measurements.</p>`;
+    }
+
+    function renderSystem(data) {
+      const sys = data.system || {};
+      const mem = sys.memory || {};
+      const diskW = sys.disk_weights || {};
+      const diskO = sys.disk_outputs || {};
+      const outDir = sys.outputs_dir || {};
+      const load = Array.isArray(sys.load_average) ? sys.load_average.join(" / ") : "—";
+      let html = `
+        <div class="stat-row"><span class="label">CPU cores</span><span class="value">${esc(sys.cpu_count ?? "—")}</span></div>
+        <div class="stat-row"><span class="label">Load average (1 / 5 / 15m)</span><span class="value">${esc(load)}</span></div>
+        <div class="stat-row"><span class="label">Host</span><span class="value">${esc(sys.hostname || "—")}</span></div>
+        <div class="stat-row"><span class="label">Python</span><span class="value">${esc(sys.python_version || "—")}</span></div>
+        <div style="margin-top:12px;">
+          ${renderBars("Host memory", mem.used_pct, mem.used_pct === null || mem.used_pct === undefined ? "Not available" : `${fmtNum(mem.used_gb, 1)} / ${fmtNum(mem.total_gb, 1)} GB (${fmtNum(mem.used_pct, 1)}%)`)}
+          ${renderBars("Weights disk", diskW.used_pct, diskW.used_pct === null || diskW.used_pct === undefined ? "Not available" : `${fmtNum(diskW.free_gb, 1)} GB free of ${fmtNum(diskW.total_gb, 1)} GB`)}
+          ${renderBars("Outputs disk", diskO.used_pct, diskO.used_pct === null || diskO.used_pct === undefined ? "Not available" : `${fmtNum(diskO.free_gb, 1)} GB free of ${fmtNum(diskO.total_gb, 1)} GB`)}
+        </div>
+        <div class="stat-row" style="margin-top:8px;"><span class="label">Output files</span><span class="value">${esc(outDir.files ?? 0)} files · ${fmtNum(outDir.total_mb, 1)} MB</span></div>
+        <div class="stat-row"><span class="label">Uploads stored</span><span class="value">${esc(outDir.uploads ?? 0)}</span></div>`;
+      document.getElementById("systemStats").innerHTML = html;
+    }
+
+    function renderEndpoints(data) {
+      const rows = (data.usage && data.usage.jobs_by_endpoint) || [];
+      document.getElementById("endpointCountBadge").textContent = rows.length + " endpoint" + (rows.length === 1 ? "" : "s");
+      const body = document.getElementById("endpointRows");
+      if (!rows.length) {
+        body.innerHTML = '<tr><td colspan="8" class="muted">No requests recorded yet.</td></tr>';
+        return;
+      }
+      body.innerHTML = rows.map(r => `
+        <tr>
+          <td class="mono">${esc(r.endpoint_id)}</td>
+          <td class="num">${esc(r.requests)}</td>
+          <td class="num">${esc(r.completed)}</td>
+          <td class="num">${esc(r.failed)}</td>
+          <td class="num">${esc(r.cancelled)}</td>
+          <td class="num">${esc((r.in_progress || 0) + (r.in_queue || 0))}</td>
+          <td class="num">${esc(fmtDuration(r.avg_inference_seconds))}</td>
+          <td class="num">${esc(fmtDuration(r.total_inference_seconds))}</td>
+        </tr>`).join("");
+    }
+
+    function renderJobs(data) {
+      const jobs = (data.usage && data.usage.recent_jobs) || [];
+      const body = document.getElementById("jobRows");
+      if (!jobs.length) {
+        body.innerHTML = '<tr><td colspan="6" class="muted">No requests recorded yet.</td></tr>';
+        return;
+      }
+      body.innerHTML = jobs.map(j => {
+        const detail = j.error ? j.error : (j.prompt || "");
+        return `
+          <tr>
+            <td class="mono">${esc(fmtTime(j.created_at))}</td>
+            <td class="mono">${esc(j.endpoint_id)}</td>
+            <td class="status-${esc(j.status)}">${esc(j.status)}</td>
+            <td class="num">${esc(fmtDuration(j.duration_seconds))}</td>
+            <td class="prompt-cell" title="${esc(detail)}">${esc(detail || "—")}</td>
+            <td class="mono">${esc((j.request_id || "").slice(0, 8))}</td>
+          </tr>`;
+      }).join("");
+    }
+
+    let refreshTimer = null;
+    async function refresh() {
+      const badge = document.getElementById("refreshBadge");
+      const errBox = document.getElementById("errorNotice");
+      try {
+        const res = await fetch("/v1/admin/usage");
+        if (res.status === 401) {
+          errBox.style.display = "block";
+          errBox.textContent = "Authentication required. Enter the server API key in the field above.";
+          badge.textContent = "Auth required";
+          badge.className = "pill pill-err";
+          return;
+        }
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        const data = await res.json();
+        errBox.style.display = "none";
+        renderKpis(data);
+        renderGpu(data);
+        renderEngine(data);
+        renderSystem(data);
+        renderEndpoints(data);
+        renderJobs(data);
+        badge.textContent = "Updated " + new Date().toLocaleTimeString();
+        badge.className = "pill pill-ok";
+      } catch (e) {
+        badge.textContent = "Update failed";
+        badge.className = "pill pill-err";
+        errBox.style.display = "block";
+        errBox.textContent = "Could not load usage stats: " + e.message;
+      }
+    }
+
+    window.addEventListener("DOMContentLoaded", () => {
+      try { applyTheme(localStorage.getItem("openfal_theme") || "light"); } catch (e) { applyTheme("light"); }
+      const keyEl = document.getElementById("apiKeyInput");
+      try { keyEl.value = localStorage.getItem("openfal.apiKey") || ""; } catch (e) {}
+      keyEl.addEventListener("input", () => {
+        const value = keyEl.value;
+        try {
+          if (value) localStorage.setItem("openfal.apiKey", value);
+          else localStorage.removeItem("openfal.apiKey");
+        } catch (e) {}
+        refresh();
+      });
+      refresh();
+      refreshTimer = setInterval(refresh, 2500);
+    });
+  </script>
+</body>
+</html>

@@ -161,3 +161,96 @@ class FalQueueManager:
                 }
                 for j in jobs
             ]
+
+    def usage_stats(self, recent_limit: int = 25) -> dict:
+        """Aggregate request counts, timings and per-endpoint usage for the admin panel."""
+        with self._lock:
+            jobs = list(self._jobs.values())
+            recent = sorted(jobs, key=lambda j: j.created_at, reverse=True)[:recent_limit]
+            status_counts = {
+                "IN_QUEUE": 0,
+                "IN_PROGRESS": 0,
+                "COMPLETED": 0,
+                "FAILED": 0,
+                "CANCELLED": 0,
+            }
+            by_endpoint: Dict[str, dict] = {}
+            total_inference_seconds = 0.0
+            timed_jobs = 0
+            for job in jobs:
+                status_counts[job.status] = status_counts.get(job.status, 0) + 1
+                bucket = by_endpoint.setdefault(
+                    job.endpoint_id,
+                    {
+                        "endpoint_id": job.endpoint_id,
+                        "requests": 0,
+                        "completed": 0,
+                        "failed": 0,
+                        "cancelled": 0,
+                        "in_progress": 0,
+                        "in_queue": 0,
+                        "total_inference_seconds": 0.0,
+                        "avg_inference_seconds": None,
+                    },
+                )
+                bucket["requests"] += 1
+                if job.status == "COMPLETED":
+                    bucket["completed"] += 1
+                elif job.status == "FAILED":
+                    bucket["failed"] += 1
+                elif job.status == "CANCELLED":
+                    bucket["cancelled"] += 1
+                elif job.status == "IN_PROGRESS":
+                    bucket["in_progress"] += 1
+                elif job.status == "IN_QUEUE":
+                    bucket["in_queue"] += 1
+                if job.started_at and job.completed_at:
+                    duration = max(0.0, job.completed_at - job.started_at)
+                    total_inference_seconds += duration
+                    timed_jobs += 1
+                    bucket["total_inference_seconds"] = round(
+                        bucket["total_inference_seconds"] + duration, 3
+                    )
+                    completed_count = bucket["completed"] + bucket["failed"] + bucket["cancelled"]
+                    bucket["avg_inference_seconds"] = round(
+                        bucket["total_inference_seconds"] / max(1, completed_count), 3
+                    )
+
+            finished = status_counts["COMPLETED"] + status_counts["FAILED"]
+            recent_jobs = []
+            for job in recent:
+                duration = None
+                if job.started_at and job.completed_at:
+                    duration = round(max(0.0, job.completed_at - job.started_at), 3)
+                recent_jobs.append({
+                    "request_id": job.request_id,
+                    "endpoint_id": job.endpoint_id,
+                    "status": job.status,
+                    "prompt": str(job.payload.get("prompt", ""))[:140],
+                    "created_at": job.created_at,
+                    "started_at": job.started_at,
+                    "completed_at": job.completed_at,
+                    "duration_seconds": duration,
+                    "error": job.error,
+                })
+
+            return {
+                "total_requests": len(jobs),
+                "status_counts": status_counts,
+                "completed": status_counts["COMPLETED"],
+                "failed": status_counts["FAILED"],
+                "cancelled": status_counts["CANCELLED"],
+                "in_progress": status_counts["IN_PROGRESS"],
+                "in_queue": status_counts["IN_QUEUE"],
+                "success_rate_pct": round(
+                    (status_counts["COMPLETED"] / finished) * 100.0, 1
+                ) if finished else None,
+                "total_inference_seconds": round(total_inference_seconds, 3),
+                "avg_inference_seconds": round(
+                    total_inference_seconds / max(1, timed_jobs), 3
+                ) if timed_jobs else None,
+                "jobs_by_endpoint": sorted(
+                    by_endpoint.values(), key=lambda item: item["requests"], reverse=True
+                ),
+                "recent_jobs": recent_jobs,
+            }

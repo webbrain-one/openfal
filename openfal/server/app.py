@@ -11,6 +11,7 @@ import asyncio
 import base64
 import hmac
 import json
+import time
 import uuid
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -23,6 +24,7 @@ from pydantic import ValidationError
 
 from openfal.config import EngineConfig, HARDWARE_PROFILES, get_default_config, use_synthetic_fallback
 from openfal.engine.runner import OpenFalRunner
+from openfal.server.admin_stats import collect_admin_usage
 from openfal.server.queue_manager import FalQueueManager
 from openfal.server.schemas import MiniMaxH3Input, MiniMaxMusic3Input, ModelDownloadRequest, ProfileSwitchRequest
 
@@ -308,6 +310,7 @@ def create_app(config: Optional[EngineConfig] = None) -> FastAPI:
     app.state.config = cfg
     app.state.runner = runner
     app.state.queue_mgr = queue_mgr
+    app.state.started_at = time.time()
 
     # -------------------------------------------------------------------------
     # Web UI & Health
@@ -326,6 +329,13 @@ def create_app(config: Optional[EngineConfig] = None) -> FastAPI:
             return HTMLResponse("<h1>Memory profile page not found</h1>", status_code=404)
         return HTMLResponse(page_path.read_text(encoding="utf-8"))
 
+    @app.get("/admin", response_class=HTMLResponse)
+    async def serve_admin_panel() -> HTMLResponse:
+        page_path = Path(__file__).resolve().parent.parent / "ui" / "admin.html"
+        if not page_path.exists():
+            return HTMLResponse("<h1>Admin panel not found</h1>", status_code=404)
+        return HTMLResponse(page_path.read_text(encoding="utf-8"))
+
     @app.get("/health")
     async def health() -> dict:
         return {
@@ -342,6 +352,16 @@ def create_app(config: Optional[EngineConfig] = None) -> FastAPI:
     # -------------------------------------------------------------------------
     # Strata-DiT Engine Telemetry & Hardware Control Endpoints
     # -------------------------------------------------------------------------
+    @app.get("/v1/admin/usage")
+    async def admin_usage() -> dict:
+        return await asyncio.to_thread(
+            collect_admin_usage,
+            config=cfg,
+            runner=runner,
+            queue_mgr=queue_mgr,
+            started_at=app.state.started_at,
+        )
+
     @app.get("/v1/engine/status")
     async def engine_status() -> dict:
         telemetry = runner.memory.get_telemetry()
