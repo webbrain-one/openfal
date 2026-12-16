@@ -1,5 +1,7 @@
 # openfal
 
+[English](README.md) | [简体中文](README.zh-CN.md)
+
 > **Independent project:** openfal is not affiliated with, endorsed by, or sponsored by fal.ai.
 
 Local PyTorch inference for Qwen-Image-2.1, Wan 2.2 and MiniMax H3, with an HTTP API, a request queue, and a browser Studio. Model checkpoints stay on the Windows/Linux/macOS host running the server; clients can connect from another machine.
