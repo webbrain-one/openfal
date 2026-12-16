@@ -1,8 +1,12 @@
+import json
+import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 
 from openfal.config import EngineConfig
+from openfal.server import admin_stats
 from openfal.server.app import create_app
 
 
@@ -129,3 +133,108 @@ def test_admin_usage_endpoint_requires_api_key(tmp_path: Path, monkeypatch) -> N
     assert client.get(
         "/v1/admin/usage", headers={"X-API-Key": key}
     ).status_code == 200
+
+
+def test_gpu_stats_use_xpu_smi_for_intel(monkeypatch) -> None:
+    monkeypatch.setattr(admin_stats, "_nvidia_smi_devices", lambda: [])
+    monkeypatch.setattr(admin_stats, "_import_torch", lambda: None)
+    monkeypatch.setattr(
+        admin_stats.shutil,
+        "which",
+        lambda name: "/usr/bin/xpu-smi" if name == "xpu-smi" else None,
+    )
+
+    def fake_run(args, **kwargs):
+        if args[:2] == ["xpu-smi", "discovery"]:
+            payload = {
+                "device_list": [
+                    {
+                        "device_id": 0,
+                        "device_name": "Intel(R) Arc(TM) Pro B70",
+                        "device_type": "GPU",
+                    }
+                ]
+            }
+            return SimpleNamespace(returncode=0, stdout=json.dumps(payload))
+        if args[:2] == ["xpu-smi", "stats"]:
+            payload = {
+                "device_id": 0,
+                "gpu_utilization": 37.5,
+                "memory_used": 4096,
+                "memory_total": 16384,
+                "gpu_temperature": 45,
+                "gpu_power": 120,
+            }
+            return SimpleNamespace(returncode=0, stdout=json.dumps(payload))
+        raise AssertionError(f"unexpected command: {args}")
+
+    monkeypatch.setattr(admin_stats.subprocess, "run", fake_run)
+
+    result = admin_stats.collect_gpu_stats({})
+    assert result["source"] == "xpu-smi"
+    assert result["is_live"] is True
+    assert len(result["devices"]) == 1
+    device = result["devices"][0]
+    assert device["device_id"] == 0
+    assert device["name"] == "Intel(R) Arc(TM) Pro B70"
+    assert device["utilization_pct"] == 37.5
+    assert device["memory_used_gb"] == 4.0
+    assert device["memory_total_gb"] == 16.0
+    assert device["memory_used_pct"] == 25.0
+    assert device["temperature_c"] == 45.0
+    assert device["power_draw_w"] == 120.0
+
+
+def test_gpu_stats_fall_back_to_intel_gpu_top(monkeypatch) -> None:
+    monkeypatch.setattr(admin_stats, "_nvidia_smi_devices", lambda: [])
+    monkeypatch.setattr(admin_stats, "_import_torch", lambda: None)
+    monkeypatch.setattr(
+        admin_stats.shutil,
+        "which",
+        lambda name: "/usr/bin/intel_gpu_top" if name == "intel_gpu_top" else None,
+    )
+
+    sample = (
+        '[\n{"engines": {"Render/3D/0": {"busy": 12.5}, '
+        '"Video/0": {"busy": 30.0}}, "power": {"GPU": 20.0}}'
+    )
+
+    def fake_run(args, **kwargs):
+        assert args[:2] == ["intel_gpu_top", "-J"]
+        raise subprocess.TimeoutExpired(args, 2.5, output=sample)
+
+    monkeypatch.setattr(admin_stats.subprocess, "run", fake_run)
+
+    result = admin_stats.collect_gpu_stats({})
+    assert result["source"] == "intel_gpu_top"
+    assert result["is_live"] is True
+    assert len(result["devices"]) == 1
+    device = result["devices"][0]
+    assert device["name"] == "Intel GPU"
+    assert device["utilization_pct"] == 30.0
+    assert device["power_draw_w"] == 20.0
+    assert device["memory_used_gb"] is None
+    assert device["memory_total_gb"] is None
+
+
+def test_gpu_stats_fall_back_to_profile_without_intel_tools(monkeypatch) -> None:
+    monkeypatch.setattr(admin_stats, "_nvidia_smi_devices", lambda: [])
+    monkeypatch.setattr(admin_stats, "_import_torch", lambda: None)
+    monkeypatch.setattr(admin_stats.shutil, "which", lambda name: None)
+
+    telemetry = {
+        "gpus": [
+            {
+                "device_id": 0,
+                "name": "Profile GPU",
+                "used_vram_gb": 4,
+                "total_vram_gb": 16,
+                "resident_blocks_count": 1,
+                "assigned_blocks": [],
+            }
+        ]
+    }
+    result = admin_stats.collect_gpu_stats(telemetry)
+    assert result["source"] == "profile_estimate"
+    assert result["is_live"] is False
+    assert result["devices"][0]["name"] == "Profile GPU"

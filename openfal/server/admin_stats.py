@@ -3,12 +3,14 @@
 GPU values come from a live source when one is available:
 1. ``nvidia-smi`` for NVIDIA devices (utilization, VRAM, temperature, power).
 2. PyTorch CUDA/MPS allocation counters.
-3. The configured hardware profile estimate as a clearly labelled fallback.
+3. ``xpu-smi`` or ``intel_gpu_top`` for Intel devices.
+4. The configured hardware profile estimate as a clearly labelled fallback.
 """
 
 from __future__ import annotations
 
 import csv
+import json
 import os
 import platform
 import shutil
@@ -197,6 +199,161 @@ def _torch_mps_device(torch) -> Optional[dict]:
     )
 
 
+def _first_number(mapping: dict, *keys: str) -> Optional[float]:
+    for key in keys:
+        value = mapping.get(key)
+        if value is None or isinstance(value, bool):
+            continue
+        try:
+            return float(value)
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
+def _run_json_command(args: List[str], timeout: float = 2.5) -> Any:
+    if shutil.which(args[0]) is None:
+        return None
+    try:
+        proc = subprocess.run(
+            args, capture_output=True, text=True, timeout=timeout, check=False
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    try:
+        return json.loads(proc.stdout)
+    except ValueError:
+        return None
+
+
+def _intel_xpu_smi_devices() -> List[dict]:
+    discovery = _run_json_command(["xpu-smi", "discovery", "-j"])
+    if isinstance(discovery, dict):
+        entries = discovery.get("device_list") or []
+    elif isinstance(discovery, list):
+        entries = discovery
+    else:
+        entries = []
+    if not isinstance(entries, list):
+        return []
+
+    devices: List[dict] = []
+    for fallback_id, entry in enumerate(entries):
+        if not isinstance(entry, dict):
+            continue
+        device_type = str(entry.get("device_type") or "").upper()
+        if device_type and device_type != "GPU":
+            continue
+        try:
+            device_id = int(entry.get("device_id"))
+        except (TypeError, ValueError):
+            device_id = fallback_id
+        name = entry.get("device_name") or entry.get("name") or f"Intel GPU {device_id}"
+
+        stats = _run_json_command(["xpu-smi", "stats", "-d", str(device_id), "-j"])
+        if isinstance(stats, list):
+            stats = next((item for item in stats if isinstance(item, dict)), None)
+        if not isinstance(stats, dict):
+            continue
+
+        memory_used_mib = _first_number(
+            stats, "memory_used", "memory_used_mib", "gpu_memory_used"
+        )
+        memory_total_mib = _first_number(
+            stats, "memory_total", "memory_total_mib", "gpu_memory_total"
+        )
+        devices.append(_make_gpu_device(
+            device_id=device_id,
+            name=name,
+            source="xpu-smi",
+            utilization_pct=_first_number(
+                stats, "gpu_utilization", "gpu_utilization_pct", "utilization"
+            ),
+            memory_used_gb=memory_used_mib / 1024.0 if memory_used_mib is not None else None,
+            memory_total_gb=memory_total_mib / 1024.0 if memory_total_mib is not None else None,
+            temperature_c=_first_number(
+                stats, "gpu_temperature", "gpu_core_temperature", "temperature"
+            ),
+            power_draw_w=_first_number(stats, "gpu_power", "power", "gpu_power_w"),
+            power_limit_w=_first_number(stats, "gpu_power_limit", "power_limit"),
+        ))
+    return devices
+
+
+def _parse_gpu_top_sample(text: str) -> Optional[dict]:
+    decoder = json.JSONDecoder()
+    index = 0
+    sample = None
+    while index < len(text):
+        if text[index] in " \t\r\n,[]":
+            index += 1
+            continue
+        try:
+            obj, index = decoder.raw_decode(text, index)
+        except ValueError:
+            break
+        if isinstance(obj, dict):
+            sample = obj
+    return sample
+
+
+def _intel_gpu_top_devices() -> List[dict]:
+    if shutil.which("intel_gpu_top") is None:
+        return []
+    stdout = ""
+    try:
+        proc = subprocess.run(
+            ["intel_gpu_top", "-J", "-s", "500"],
+            capture_output=True,
+            text=True,
+            timeout=2.5,
+            check=False,
+        )
+        stdout = proc.stdout or ""
+    except subprocess.TimeoutExpired as exc:
+        if exc.stdout:
+            stdout = (
+                exc.stdout.decode("utf-8", "replace")
+                if isinstance(exc.stdout, bytes)
+                else exc.stdout
+            )
+    except (OSError, subprocess.SubprocessError):
+        return []
+
+    sample = _parse_gpu_top_sample(stdout)
+    if not sample:
+        return []
+
+    busy_values: List[float] = []
+    engines = sample.get("engines")
+    if isinstance(engines, dict):
+        for engine in engines.values():
+            if isinstance(engine, dict):
+                busy = _first_number(engine, "busy")
+                if busy is not None:
+                    busy_values.append(busy)
+    utilization = max(busy_values) if busy_values else None
+
+    power = None
+    power_block = sample.get("power")
+    if isinstance(power_block, dict):
+        power = _first_number(power_block, "GPU")
+        if power is not None and not (0.0 <= power <= 5000.0):
+            power = None
+    if utilization is None and power is None:
+        return []
+
+    return [_make_gpu_device(
+        device_id=0,
+        name="Intel GPU",
+        source="intel_gpu_top",
+        utilization_pct=utilization,
+        power_draw_w=power,
+    )]
+
+
 def _profile_gpu_devices(engine_telemetry: dict) -> List[dict]:
     return [
         _make_gpu_device(
@@ -235,8 +392,14 @@ def collect_gpu_stats(engine_telemetry: dict) -> dict:
             devices = [mps]
             source = "torch.mps"
         else:
-            devices = _profile_gpu_devices(engine_telemetry)
-            source = "profile_estimate"
+            devices = _intel_xpu_smi_devices()
+            source = "xpu-smi"
+            if not devices:
+                devices = _intel_gpu_top_devices()
+                source = "intel_gpu_top"
+            if not devices:
+                devices = _profile_gpu_devices(engine_telemetry)
+                source = "profile_estimate"
 
     return {
         "source": source,
